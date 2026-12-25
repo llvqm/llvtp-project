@@ -102,6 +102,9 @@ impl Checker<'_> {
         let relation = self.relation(alpha)?;
         let r = self.variable(relation);
         if part == QuotPart::Type {
+            // Lean adds all four constants at once, so already the first one needs
+            // what the type of `Quot.lift` mentions.
+            self.check_equality()?;
             let expected = self.functions(&[alpha, r], sort)?;
             return self.expect_type(constant, expected);
         }
@@ -120,7 +123,6 @@ impl Checker<'_> {
             // {β : Sort v} (f : α → β) :
             //   (∀ a b : α, r a b → f a = f b) → Quot r → β
             QuotPart::Lift => {
-                self.check_equality()?;
                 let sort = self.store.sort(v);
                 let beta = self.variable(sort);
                 let arrow = self.arrow(alpha, beta)?;

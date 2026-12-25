@@ -309,6 +309,7 @@ impl ModuleBuilder {
         Ok(())
     }
 
+    /// Adds a declaration. On failure the builder is as before.
     pub fn add_decl(&mut self, decl: Decl) -> Result<DeclId, IrError> {
         self.check_shape(&decl)?;
         let id = DeclId(len32(self.decls.len()));
@@ -318,22 +319,47 @@ impl ModuleBuilder {
             (self.constants.len() + introduced.len()) as u64,
             self.limits.decls.into(),
         )?;
+        let mut seen = Vec::new();
+        if let Err(error) = self.declare(&decl, id, &introduced, &mut seen) {
+            for term in seen {
+                self.resolved[term.index()] = false;
+            }
+            for name in introduced {
+                if self.constants.get(&name) == Some(&id) {
+                    self.constants.remove(&name);
+                }
+            }
+            return Err(error);
+        }
+        self.decls.push(decl);
+        Ok(id)
+    }
+
+    /// Enters the constants of a declaration and looks for those it mentions.
+    /// `seen` gets the terms that no declaration before has mentioned.
+    fn declare(
+        &mut self,
+        decl: &Decl,
+        id: DeclId,
+        introduced: &[NameId],
+        seen: &mut Vec<ExprId>,
+    ) -> Result<(), IrError> {
         // Constants of this declaration must resolve while its own terms are
         // checked only if the declaration may be recursive.
         let recursive = decl.may_be_recursive();
         if !recursive {
-            self.resolve(&decl)?;
+            self.resolve(decl, seen)?;
         }
-        for name in introduced {
-            if self.knows(name) || self.constants.insert(name, id).is_some() {
+        for &name in introduced {
+            if self.knows(name) {
                 return Err(IrError::DuplicateConstant { constant: self.display(name) });
             }
+            self.constants.insert(name, id);
         }
         if recursive {
-            self.resolve(&decl)?;
+            self.resolve(decl, seen)?;
         }
-        self.decls.push(decl);
-        Ok(id)
+        Ok(())
     }
 
     /// Checks references, closedness and list lengths.
@@ -409,12 +435,13 @@ impl ModuleBuilder {
     /// imported.
     /// Terms seen by an earlier declaration need no second look, because
     /// declarations are only ever added.
-    fn resolve(&mut self, decl: &Decl) -> Result<(), IrError> {
+    fn resolve(&mut self, decl: &Decl, seen: &mut Vec<ExprId>) -> Result<(), IrError> {
         let mut stack = decl.roots();
         while let Some(id) = stack.pop() {
             if std::mem::replace(&mut self.resolved[id.index()], true) {
                 continue;
             }
+            seen.push(id);
             let expr = self.tables.exprs[id.index()];
             if let Expr::Const(name, _) | Expr::Proj { type_name: name, .. } = expr
                 && !self.knows(name)

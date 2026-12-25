@@ -133,6 +133,9 @@ macro_rules! known {
         pub(crate) struct Known { $(pub $field: Name,)* }
 
         impl Known {
+            #[cfg(test)]
+            const PATHS: &[&str] = &[$($path),*];
+
             pub fn new(base: &mut BaseBuilder) -> Self {
                 Self { $($field: base.path($path),)* }
             }
@@ -215,5 +218,29 @@ impl Environment {
     pub fn find(&self, name: Name) -> Option<(&Constant, u32)> {
         let at = (*self.by_name.get(name.0 as usize)?).checked_sub(1)? as usize;
         Some((&self.constants[at], self.declared_by[at]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use llvtp_theory::{Manifest, Role};
+
+    use super::*;
+
+    /// A module could give another meaning to a constant that is recognised by name,
+    /// so the audit compares each with a pin. See "Pins" in docs/theory-abi.md for why
+    /// these need none.
+    #[test]
+    fn known_constants_are_pinned() {
+        let exceptions = ["optParam", "autoParam", "outParam", "semiOutParam", "_nested"];
+        let manifest = Manifest::lean4();
+        for revision in &manifest.revisions {
+            let pins: Vec<&str> = (manifest.pins(Role::Primitive, revision.number))
+                .map(|pin| pin.name.as_str())
+                .collect();
+            for path in Known::PATHS {
+                assert_ne!(pins.contains(path), exceptions.contains(path), "{path}");
+            }
+        }
     }
 }

@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.100"
 license = "Apache-2.0"
@@ -26,6 +26,13 @@ undocumented_unsafe_blocks = "deny"
 # SHA-256 and JSON parsing dominate them otherwise.
 [profile.dev.package."*"]
 opt-level = 3
+
+# Tests check thousands of wrong proofs. Overflow is still detected.
+[profile.dev.package]
+llvtp-adversary.opt-level = 2
+llvtp-ir.opt-level = 2
+llvtp-lean4-checker.opt-level = 2
+llvtp4lean.opt-level = 2
 
 [profile.release]
 debug = "line-tables-only"

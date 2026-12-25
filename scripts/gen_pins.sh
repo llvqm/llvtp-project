@@ -5,7 +5,8 @@
 #
 # The primitives are the constants that a checker recognises by name, taken
 # from type_checker.cpp, inductive.cpp and quot.cpp in Lean and from NameCache
-# in nanoda.
+# in nanoda. Not among them are optParam, autoParam, outParam and semiOutParam; see
+# "Pins" in docs/theory-abi.md.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 primitives=(

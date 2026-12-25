@@ -363,6 +363,73 @@ fn builder_rejects_bad_declarations() {
 }
 
 #[test]
+fn failed_declarations_leave_no_trace() {
+    let mut b = builder();
+    let prop = prop(&mut b);
+    let missing = constant(&mut b, "missing");
+    for _ in 0..3 {
+        let error = axiom(&mut b, "user", missing).unwrap_err();
+        assert!(matches!(error, IrError::UnknownConstant { .. }), "{error}");
+    }
+    // The constructor exists already, which is noticed after the type was entered.
+    axiom(&mut b, "T.mk", prop).unwrap();
+    let (ty, ctor) = (head(&mut b, "T", prop), head(&mut b, "T.mk", prop));
+    let block = |ty: Head, ctor: Head| InductiveBlock {
+        types: Box::new([InductiveType {
+            num_params: 0,
+            num_indices: 0,
+            num_nested: 0,
+            is_rec: false,
+            is_reflexive: false,
+            is_unsafe: false,
+            all: Box::new([ty.name]),
+            ctors: Box::new([ctor.name]),
+            head: ty.clone(),
+        }]),
+        ctors: Box::new([Constructor {
+            head: ctor,
+            inductive: ty.name,
+            index: 0,
+            num_params: 0,
+            num_fields: 0,
+            is_unsafe: false,
+        }]),
+        recursors: Box::new([]),
+    };
+    for _ in 0..2 {
+        let decl = Decl::Inductive(Box::new(block(ty.clone(), ctor.clone())));
+        let error = b.add_decl(decl).unwrap_err();
+        assert_eq!(error, IrError::DuplicateConstant { constant: "T.mk".into() });
+        let of_type = constant(&mut b, "T");
+        let error = axiom(&mut b, "of_type", of_type).unwrap_err();
+        assert!(matches!(error, IrError::UnknownConstant { .. }), "{error}");
+    }
+
+    // Now with everything that was missing.
+    for name in ["missing", "T"] {
+        axiom(&mut b, name, prop).unwrap();
+    }
+    axiom(&mut b, "user", missing).unwrap();
+    let of_type = constant(&mut b, "T");
+    axiom(&mut b, "of_type", of_type).unwrap();
+    let module = b.finish(meta());
+    assert_eq!(module.decl_ids().count(), 5);
+    digests(&module);
+    assert_eq!(decode(&encode(&module), &Limits::default()).unwrap().module, module);
+}
+
+#[test]
+fn only_readable_containers_are_written() {
+    let module = everything("x");
+    let bytes = encode(&module);
+    let limits = |bytes: usize| Limits { container_bytes: bytes as u64, ..Limits::default() };
+    assert_eq!(encode_within(&module, &limits(bytes.len())).unwrap(), bytes);
+    let error = encode_within(&module, &limits(bytes.len() - 1)).unwrap_err();
+    assert!(matches!(error, IrError::Limit { .. }), "{error}");
+    assert_eq!(decode(&bytes, &limits(bytes.len() - 1)).unwrap_err(), error);
+}
+
+#[test]
 fn limits_are_enforced() {
     let bytes = encode(&everything("x"));
     let default = Limits::default();
@@ -599,20 +666,34 @@ fn modules_link_only_to_what_they_were_made_for() {
     link(&mut library, &good).unwrap();
     let error = link(&mut library, &good).unwrap_err();
     assert_eq!(error, IrError::DuplicateConstant { constant: "P".into() });
+    let mark = library.mark();
     link(&mut library, &split).unwrap();
-    library.truncate(3);
+    library.rollback(mark.clone());
     link(&mut library, &split).unwrap();
     assert_eq!((library.len(), library.constant_count(), library.missing()), (5, 5, 0));
 
     let mut other = split.clone();
     other.meta.theory_revision += 1;
-    library.truncate(3);
+    library.rollback(mark);
     let error = link(&mut library, &other).unwrap_err();
     assert!(matches!(error, IrError::MixedTheories { .. }), "{error}");
 
     let mut open = Library::open();
+    let mark = open.mark();
     link(&mut open, &split).unwrap();
     assert_eq!(open.missing(), 2);
+    open.rollback(mark);
+    assert_eq!((open.missing(), open.digest(0)), (0, Library::new().digest(0)));
+
+    // A module without declarations still decides about the theory.
+    let mut empty = Library::new();
+    link(&mut empty, &builder().finish(meta())).unwrap();
+    let (mark, digest) = (empty.mark(), empty.digest(0));
+    link(&mut empty, &good).unwrap();
+    empty.rollback(mark);
+    assert_eq!(empty.digest(0), digest);
+    let error = link(&mut empty, &other).unwrap_err();
+    assert!(matches!(error, IrError::MixedTheories { .. }), "{error}");
     // An open library still notices what contradicts it.
     let mut open = Library::open();
     link(&mut open, &bad).unwrap();

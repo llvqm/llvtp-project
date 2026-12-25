@@ -1,7 +1,8 @@
 use std::fmt;
 
-use llvtp_ir::Digest;
+use llvtp_ir::{Digest, Meta};
 
+use crate::audit::PermittedAxiom;
 use crate::syntax::{self, Table};
 
 /// A manifest that could not be read.
@@ -43,9 +44,8 @@ pub struct Checker {
     pub id: String,
     pub version: String,
     pub revisions: Vec<u32>,
-    /// What it accepts although the reference implementation of those
-    /// revisions does not. With such a gap, it is only good as a second
-    /// opinion. Gaps that would make a wrong proof pass call for a revocation.
+    /// What it accepts although the rules of those revisions forbid it. With
+    /// such a gap, it is only good as a second opinion.
     pub gaps: Vec<String>,
 }
 
@@ -221,6 +221,21 @@ impl Manifest {
                     && release.commit == commit
             })
             .map(|release| release.revision)
+    }
+
+    /// The default axioms, whose statements the pins decide.
+    pub fn permitted_by_default(&self) -> impl Iterator<Item = PermittedAxiom> {
+        let permit = |name: &String| PermittedAxiom { name: name.clone(), digest: None };
+        self.default_axioms.iter().map(permit)
+    }
+
+    /// Whether modules are of this theory and from a release that implements the
+    /// revision they claim. Everything else in the metadata is what some file
+    /// says, and must not decide anything.
+    pub fn knows(&self, meta: &Meta) -> bool {
+        let release =
+            self.revision_of(&meta.producer_name, &meta.producer_version, &meta.producer_commit);
+        meta.theory == self.theory && release == Some(meta.theory_revision)
     }
 
     /// What is known about a checker version, if it follows a revision.

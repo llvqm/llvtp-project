@@ -34,11 +34,11 @@ pub use decl::{
 };
 pub use decode::{Container, decode};
 pub use digest::{DeclDigests, Dep, Digest, ModuleDigests, sha256};
-pub use encode::{OptionalSection, encode, encode_with};
+pub use encode::{OptionalSection, encode, encode_with, encode_within};
 pub use error::IrError;
-pub use library::Library;
+pub use library::{Library, Mark};
 pub use limits::Limits;
-pub use module::{DeclKey, Import, Meta, Module, NameIndex};
+pub use module::{DeclKey, Import, Meta, Module, NameIndex, unquoted};
 pub use term::{
     BinderInfo, DeclId, Expr, ExprId, ExtChild, ExtId, ExtNode, ImportId, Level, LevelId, LevelsId,
     LinkedId, Name, NameId, StrId,

@@ -24,9 +24,11 @@ impl Shell {
         self.dir.path().join(name)
     }
 
+    /// The arguments are separated by spaces, or by line breaks if there are any.
     fn run(&self, line: &str) -> Output {
+        let separator = if line.contains('\n') { '\n' } else { ' ' };
         Command::new(env!("CARGO_BIN_EXE_llvtp"))
-            .args(line.split(' '))
+            .args(line.split(separator))
             .current_dir(self.dir.path())
             .output()
             .unwrap()
@@ -174,6 +176,77 @@ fn proofs_are_checked_without_lean() {
     assert!(err.contains("accTheorem: does not have its type"), "{err}");
 }
 
+/// The pinned digest of `propext`.
+const PROPEXT: &str = "sha256:5843de38693e5b5db401001f20d8cb69846e4ee6ad0839f44a1ecaa6ae3238ce";
+
+/// If an axiom is given twice, neither the order nor a missing digest matters.
+#[test]
+fn axioms_can_be_given_twice() {
+    let shell = Shell::new();
+    let core = fixture("core-4.37.0.ndjson");
+    let check = |status, axioms: &str| {
+        let line = format!("check {core} --backend llvtp --toolchain missing {axioms}");
+        shell.expect(status, &line)
+    };
+    let (right, wrong) = (PROPEXT, format!("sha256:{}", "0".repeat(64)));
+    for (status, axioms) in [
+        (0, format!("--axiom propext={right}")),
+        (0, format!("--axiom propext --axiom propext={right}")),
+        // The defaults are given, too, so one digest is enough to override them.
+        (1, format!("--axiom propext={wrong}")),
+        (1, format!("--axiom propext={wrong} --axiom propext")),
+        (1, format!("--axiom propext --axiom propext={wrong}")),
+        (1, format!("--axiom propext={right} --axiom propext={wrong}")),
+        (1, format!("--axiom propext={wrong} --axiom propext={right}")),
+    ] {
+        for rest in ["", "--no-default-axioms --axiom Quot.sound --axiom Classical.choice "] {
+            let (out, err) = check(status, &format!("{rest}{axioms}"));
+            assert_eq!(err.contains("axiom `propext`"), status == 1, "{axioms}: {out}{err}");
+        }
+    }
+}
+
+/// The digest comes after the last `=`, so a name can contain others.
+#[test]
+fn axioms_can_have_an_equals_sign() {
+    let shell = Shell::new();
+    let meta = std::fs::read_to_string(fixture("core-4.37.0.ndjson")).unwrap();
+    let text = [
+        meta.lines().next().unwrap(),
+        r#"{"in":1,"str":{"pre":0,"str":"a=b"}}"#,
+        r#"{"in":2,"str":{"pre":0,"str":"with space"}}"#,
+        r#"{"in":3,"str":{"pre":0,"str":"user"}}"#,
+        r#"{"ie":0,"sort":0}"#,
+        r#"{"axiom":{"isUnsafe":false,"levelParams":[],"name":1,"type":0}}"#,
+        r#"{"axiom":{"isUnsafe":false,"levelParams":[],"name":2,"type":0}}"#,
+        r#"{"const":{"name":1,"us":[]},"ie":1}"#,
+        r#"{"const":{"name":2,"us":[]},"ie":2}"#,
+        r#"{"forallE":{"binderInfo":"default","body":2,"name":3,"type":1},"ie":3}"#,
+        r#"{"def":{"all":[3],"hints":"opaque","levelParams":[],"name":3,"safety":"safe","type":0,"value":3}}"#,
+    ];
+    let text: String = text.iter().map(|line| format!("{line}\n")).collect();
+    std::fs::write(shell.path("a.ndjson"), text).unwrap();
+    let check = |status, axioms: &[&str]| {
+        let axioms: String = axioms.iter().map(|axiom| format!("\n--axiom\n{axiom}")).collect();
+        shell.expect(status, &format!("check\na.ndjson\n--backend\nllvtp{axioms}"))
+    };
+    let (info, _) = shell.expect(0, "info a.ndjson --decl a=b");
+    let digest = info.split_once("semantic-closure ").unwrap().1.lines().next().unwrap().trim();
+    let space = "«with space»";
+    check(0, &["a=b=", space]);
+    check(0, &["a=b=", &format!("{space}=")]);
+    check(0, &[&format!("a=b={digest}"), space]);
+    let (_, err) = check(1, &[&format!("a=b=sha256:{}", "0".repeat(64)), space]);
+    assert!(err.contains("axiom `a=b`"), "{err}");
+    let (_, err) = check(1, &["a=b="]);
+    assert!(err.contains(space) && !err.contains("`a=b`"), "{err}");
+    // This is a digest that is none.
+    for bad in ["a=b", "a=b=sha256:0"] {
+        let (_, err) = check(2, &[bad, space]);
+        assert!(err.contains(&format!("write `{bad}=`")), "{err}");
+    }
+}
+
 /// Terms over the names `Nat` and `Nat.succ` and the numbers 4 and 5.
 fn terms(shell: &Shell) {
     let core = std::fs::read_to_string(fixture("core-4.37.0.ndjson")).unwrap();
@@ -223,6 +296,24 @@ fn questions_about_terms_are_answered() {
     let forged = fixture("forged-nat-add.ndjson");
     let (out, err) = shell.expect(1, &format!("term equal next five {forged}"));
     assert!(out == "modules refused\n" && err.contains("`Nat.add`"), "{out}{err}");
+    // The second type of a block claims to have a universe parameter.
+    let rules = std::fs::read_to_string(fixture("rules-4.37.0.ndjson")).unwrap();
+    let levels = "\"levelParams\":[]";
+    let changed = |line: &str| {
+        let (before, types) = line.split_once("\"types\":")?;
+        let (at, _) = types.match_indices(levels).nth(1)?;
+        let (first, second) = types.split_at(at);
+        let second = second.replacen(levels, "\"levelParams\":[1]", 1);
+        Some((line.to_owned(), format!("{before}\"types\":{first}{second}")))
+    };
+    let (line, changed) = rules.lines().find_map(changed).unwrap();
+    std::fs::write(shell.path("block"), rules.replace(&line, &changed)).unwrap();
+    assert_eq!(
+        shell.expect(0, &format!("term equal next five {}", fixture("rules-4.37.0.ndjson"))).0,
+        "yes\n"
+    );
+    let (out, err) = shell.expect(1, "term equal next five block");
+    assert!(out == "modules refused\n" && err.contains("`Rules.Even`"), "{out}{err}");
     let (_, err) = shell.expect(3, &format!("term type {core} {core}"));
     assert!(err.contains("not a declaration"), "{err}");
 }

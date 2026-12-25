@@ -32,6 +32,18 @@ pub(crate) struct Control {
     pub end: AtomicU32,
 }
 
+impl Control {
+    /// To be asked before every declaration and question, because many small ones
+    /// can be checked before [`Meter::step`] looks, and after it, so that no answer
+    /// comes too late.
+    pub fn look_at_clock(&self) -> Result<()> {
+        if self.deadline.is_some_and(|deadline| Instant::now() > deadline) {
+            return limit("out of time");
+        }
+        Ok(())
+    }
+}
+
 /// Address of the caller's stack frame, more or less.
 #[inline(always)]
 fn stack_position() -> usize {
@@ -47,13 +59,16 @@ pub(crate) struct Meter<'a> {
     control: &'a Control,
     stack_start: usize,
     stack_size: usize,
-    steps: u32,
+    /// Since the last look at the clock.
+    steps: usize,
     /// The declaration being checked.
     pub current: u32,
 }
 
 /// Left for the functions that do not ask.
 const STACK_RESERVE: usize = 1 << 18;
+/// How many steps pass between two looks at the clock.
+const INTERVAL: usize = 1 << 12;
 
 impl<'a> Meter<'a> {
     /// Must be called near the start of a thread with a stack of the given size.
@@ -67,8 +82,18 @@ impl<'a> Meter<'a> {
         if self.stack_start.abs_diff(stack_position()) > self.stack_size {
             return limit("terms are nested too deeply");
         }
-        self.steps = self.steps.wrapping_add(1);
-        if self.steps & 0xfff == 0 { self.look(terms, term_limit) } else { Ok(()) }
+        self.charge(1, terms, term_limit)
+    }
+
+    /// Counts work that takes as long as this many steps.
+    #[inline(always)]
+    pub fn charge(&mut self, steps: usize, terms: usize, term_limit: usize) -> Result<()> {
+        self.steps = self.steps.saturating_add(steps);
+        if self.steps < INTERVAL {
+            return Ok(());
+        }
+        self.steps = 0;
+        self.look(terms, term_limit)
     }
 
     #[cold]
@@ -79,15 +104,36 @@ impl<'a> Meter<'a> {
         if self.current >= self.control.end.load(Ordering::Relaxed) {
             return Err(Box::new(Stop::Cancelled));
         }
-        self.look_at_clock()
+        self.control.look_at_clock()
     }
+}
 
-    /// To be called for every declaration and question, because many small ones
-    /// can be checked before [`Meter::step`] looks.
-    pub fn look_at_clock(&self) -> Result<()> {
-        if self.control.deadline.is_some_and(|deadline| Instant::now() > deadline) {
-            return limit("out of time");
-        }
-        Ok(())
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn work_is_counted() {
+        let control = |deadline| Control { deadline, end: AtomicU32::new(u32::MAX) };
+        let past = Instant::now();
+        std::thread::sleep(Duration::from_millis(2));
+        let (late, early) = (control(Some(past)), control(None));
+        let stop = |result: Result<()>| match *result.unwrap_err() {
+            Stop::Limit(reason) => reason,
+            other => panic!("{other:?}"),
+        };
+
+        let mut meter = Meter::new(&late, 1 << 20);
+        assert_eq!(meter.charge(INTERVAL - 1, 0, 9), Ok(()));
+        assert_eq!(stop(meter.step(0, 9)), "out of time");
+        // The next look comes after another interval.
+        assert_eq!(meter.charge(INTERVAL - 1, 0, 9), Ok(()));
+        assert_eq!(stop(meter.charge(usize::MAX, 0, 9)), "out of time");
+
+        let mut meter = Meter::new(&early, 1 << 20);
+        assert_eq!(meter.charge(INTERVAL, 9, 9), Ok(()));
+        assert_eq!(stop(meter.charge(INTERVAL, 10, 9)), "too many terms");
     }
 }

@@ -1,8 +1,9 @@
 //! What is stored about inductive types besides their constructors.
 //!
-//! Lean's kernel computes these values itself when it adds a type. Its checker
-//! does not compare them with the ones in an export, so a wrong value would go
-//! unnoticed there, although others may rely on it.
+//! Lean's kernel computes some of these values itself when it adds a type, and
+//! takes others, such as the universe parameters, from one type of a block for all
+//! of them. Its checker does not compare all of them with an export, so a wrong
+//! value would go unnoticed there, although others may rely on it.
 
 use std::collections::HashMap;
 
@@ -10,6 +11,46 @@ use llvtp_ir::{Expr, ExprId, InductiveBlock, Module, Name, NameId};
 
 /// Whether the values fit the rest of the block.
 pub(crate) fn data_fits(module: &Module, block: &InductiveBlock) -> bool {
+    shares_parameters(module, block) && properties_fit(module, block)
+}
+
+/// Whether all parts of a block have the same members and parameters. Only a
+/// recursor may have one more universe parameter, which comes first.
+fn shares_parameters(module: &Module, block: &InductiveBlock) -> bool {
+    let Some(first) = block.types.first() else { return false };
+    let (levels, count) = (&first.head.level_params, first.num_params);
+    let is_all = |all: &[NameId]| all.iter().eq(block.types.iter().map(|ty| &ty.head.name));
+    let types = block.types.iter().all(|ty| {
+        let own = block.ctors.iter().filter(|ctor| ctor.inductive == ty.head.name);
+        ty.head.level_params == *levels
+            && ty.num_params == count
+            && is_all(&ty.all)
+            && own.zip(0..).all(|(ctor, index)| ctor.index == index)
+    });
+    types
+        && block.ctors.iter().all(|ctor| {
+            ctor.head.level_params == *levels
+                && ctor.num_params == count
+                && count.checked_add(ctor.num_fields) == Some(binders(module, ctor.head.ty))
+        })
+        && block.recursors.iter().all(|recursor| {
+            let own = &recursor.head.level_params;
+            (own == levels || own.split_first().is_some_and(|(_, rest)| *rest == **levels))
+                && recursor.num_params == count
+                && is_all(&recursor.all)
+        })
+}
+
+fn binders(module: &Module, ty: ExprId) -> u32 {
+    let (mut ty, mut count) = (ty, 0);
+    while let Expr::Pi { body, .. } = module.expr(ty) {
+        (ty, count) = (body, count + 1);
+    }
+    count
+}
+
+/// Whether the values fit that Lean computes from the constructors.
+fn properties_fit(module: &Module, block: &InductiveBlock) -> bool {
     // Checkers do compare recursors, so those can be relied on. There is one
     // for each type and one for each type that the block is nested in.
     let Some(nested) = block.recursors.len().checked_sub(block.types.len()) else {

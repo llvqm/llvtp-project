@@ -11,6 +11,9 @@ axioms listed as used.*
   [LLVTP's own checker](lean4-checker.md). The last one was written after the source of
   the first, so a mistake in the rules themselves could be in both. All three share
   known gaps; the audit covers the ones we know.
+- **`nanoda` must not be that one.** The versions that come with Lean 4.35.0, 4.36.0 and
+  4.37.0 accept [a proof of `False`](wrong-proofs.md#a-proof-of-false-that-nanoda-accepts).
+  LLVTP does not accept its answer alone, except with `--allow-other-revision`.
 - **The list of primitives is complete.** It was taken from the sources of Lean's
   kernel and of nanoda. If a checker treats another constant specially, a module
   could misuse it.

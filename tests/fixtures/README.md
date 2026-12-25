@@ -8,6 +8,13 @@ Apache-2.0. The releases are 4.35.0, 4.36.0 and 4.37.0, which all tests use.
 for each rule of the type checker, with what they need from `Init`. The same script
 writes it.
 
+`attacks-4.37.0.ndjson` has the [wrong proofs](../../docs/wrong-proofs.md) of
+`attacks.lean`, which Lean wrote without checking them, and what they need from `Init`.
+The same script writes it. `attacks.txt` has the reason for which LLVTP's checker rejects
+each, and `wrong-proofs.txt` its answers for 8,000 random cases. After a change that is
+meant to affect them, `LLVTP_RECORD=1 cargo test -p llvtp-adversary --test own` writes
+both again.
+
 The `forged-*` files were edited by hand from a 4.37.0 export. All checkers accept
 them, although they are unsound:
 

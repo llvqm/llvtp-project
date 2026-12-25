@@ -195,6 +195,12 @@ struct Terms {
     index: Vec<u32>,
 }
 
+/// About as many limbs as fit into the memory for one term, with all that is
+/// remembered about it.
+const TERM_LIMBS: usize = 8;
+/// About as many operations on limbs as take the time of one step.
+const LIMB_STEPS: usize = 64;
+
 const START: usize = 1 << 10;
 const KEEP: usize = 1 << 15;
 
@@ -258,7 +264,8 @@ struct Layer {
     lists: Table<Arc<[Level]>>,
     names: Table<NameNode>,
     texts: Table<Arc<str>>,
-    nats: Table<Nat>,
+    /// The table has every item twice, and numbers can be large.
+    nats: Table<Arc<Nat>>,
 }
 
 impl Layer {
@@ -295,6 +302,8 @@ pub(crate) struct Store<'a> {
     own: Layer,
     pub meter: Meter<'a>,
     term_limit: usize,
+    /// The size of all big numbers that were made, in terms.
+    number_terms: usize,
     /// For one walk over a term at a time.
     pub walk: Memo,
     pub free_count: u32,
@@ -415,7 +424,7 @@ impl BaseBuilder {
         match value.small() {
             Some(value) => self.term(Node::Nat(value)),
             None => {
-                let id = BigNat(self.0.nats.intern(0, value));
+                let id = BigNat(self.0.nats.intern(0, value.into()));
                 self.term(Node::BigNat(id))
             }
         }
@@ -489,6 +498,7 @@ impl<'a> Store<'a> {
             own: Layer::default(),
             meter,
             term_limit,
+            number_terms: 0,
             walk: Memo::default(),
             free_count: 0,
             fresh_names: 0,
@@ -498,6 +508,7 @@ impl<'a> Store<'a> {
     /// Forgets everything that the base does not have.
     pub fn clear(&mut self) {
         self.own.clear();
+        self.number_terms = 0;
         self.free_count = 0;
         self.fresh_names = 0;
     }
@@ -505,7 +516,14 @@ impl<'a> Store<'a> {
     /// To be asked at every step of a recursion.
     #[inline(always)]
     pub fn step(&mut self) -> Result<()> {
-        self.meter.step(self.own.terms.nodes.len(), self.term_limit)
+        self.meter.step(self.own.terms.nodes.len() + self.number_terms, self.term_limit)
+    }
+
+    /// Counts work with big numbers, whose cost is given in operations on limbs. To
+    /// be called when it is done.
+    pub fn charge(&mut self, limb_steps: usize) -> Result<()> {
+        let terms = self.own.terms.nodes.len() + self.number_terms;
+        self.meter.charge(limb_steps / LIMB_STEPS, terms, self.term_limit)
     }
 
     #[inline]
@@ -697,7 +715,11 @@ impl<'a> Store<'a> {
         match value.small() {
             Some(value) => self.term(Node::Nat(value)),
             None => {
-                let id = BigNat(intern!(self, nats, value));
+                let (limbs, known) = (value.limbs(), self.own.nats.items.len());
+                let id = BigNat(intern!(self, nats, value.into()));
+                if self.own.nats.items.len() > known {
+                    self.number_terms += limbs.div_ceil(TERM_LIMBS);
+                }
                 self.term(Node::BigNat(id))
             }
         }

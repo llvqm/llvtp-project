@@ -28,4 +28,4 @@ pub use env::{EnvError, Environment};
 pub use output::Output;
 pub use source::{Files, Input, LoadError, LoadOptions, Loaded, Modules};
 pub use terms::TermError;
-pub use toolchain::{Toolchain, ToolchainError};
+pub use toolchain::{Choice, Toolchain, ToolchainError};

@@ -44,10 +44,12 @@ Options of `check` and `term`:
                                      and nanoda; by default the one that
                                      produced the first module
   --require NAME                     Fail unless this constant is present
-  --axiom NAME[=DIGEST]              Permit another axiom
+  --axiom NAME[=DIGEST]              Permit another axiom; write `NAME=` if the
+                                     name contains `=`
   --no-default-axioms                Permit only axioms given with --axiom
   --allow-other-revision             Accept even if no checker implements the
-                                     modules' own theory revision
+                                     modules' own theory revision, or only
+                                     ones with known gaps
   --timeout SECONDS                  Time limit for each checker (default 600)
   --certificate FILE                 Write a certificate if accepted (`check`)
 

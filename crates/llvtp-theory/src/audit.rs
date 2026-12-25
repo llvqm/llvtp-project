@@ -17,7 +17,9 @@ pub struct PermittedAxiom {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AuditOptions {
-    /// Permitted axioms, or `None` for the theory's defaults.
+    /// Permitted axioms, or `None` for the theory's defaults. If a name occurs
+    /// more than once, the order makes no difference: the axiom must have every
+    /// digest that is given, so two different ones permit nothing.
     pub axioms: Option<Vec<PermittedAxiom>>,
     /// Constants that must be present and rest only on permitted axioms.
     pub required: Vec<String>,
@@ -172,10 +174,7 @@ pub struct Auditor<'a> {
 
 impl<'a> Auditor<'a> {
     pub fn new(manifest: &'a Manifest, options: &'a AuditOptions) -> Self {
-        let defaults = || {
-            let permit = |name: &String| PermittedAxiom { name: name.clone(), digest: None };
-            manifest.default_axioms.iter().map(permit).collect()
-        };
+        let defaults = || manifest.permitted_by_default().collect();
         Self {
             manifest,
             options,
@@ -224,12 +223,7 @@ impl<'a> Auditor<'a> {
             self.foreign = true;
             return self.violation(Violation::UnknownRevision { number });
         }
-        let claimed = manifest.revision_of(
-            &meta.producer_name,
-            &meta.producer_version,
-            &meta.producer_commit,
-        );
-        if claimed != Some(number) {
+        if !manifest.knows(meta) {
             self.violation(Violation::ProducerMismatch { number });
         }
         self.empty &= module.decls().is_empty();
@@ -301,18 +295,20 @@ impl<'a> Auditor<'a> {
     }
 
     fn axiom(&mut self, name: String, digest: Digest, revision: u32, id: LinkedId) {
-        let entry = self.permitted.iter().find(|entry| entry.name == name);
-        let expected: Vec<Digest> = match entry.and_then(|entry| entry.digest) {
-            Some(digest) => vec![digest],
-            None => (self.manifest.pins(Role::Axiom, revision))
-                .filter(|pin| pin.name == name)
-                .map(|pin| pin.digest)
-                .collect(),
+        let entries: Vec<_> = self.permitted.iter().filter(|entry| entry.name == name).collect();
+        let given: Vec<Digest> = entries.iter().filter_map(|entry| entry.digest).collect();
+        let pins: Vec<Digest> = (self.manifest.pins(Role::Axiom, revision))
+            .filter(|pin| pin.name == name)
+            .map(|pin| pin.digest)
+            .collect();
+        let pinned = !given.is_empty() || !pins.is_empty();
+        let matches = if given.is_empty() {
+            pins.is_empty() || pins.contains(&digest)
+        } else {
+            given.iter().all(|given| *given == digest)
         };
-        let pinned = !expected.is_empty();
-        let matches = !pinned || expected.contains(&digest);
-        let permitted = entry.is_some() && matches;
-        if entry.is_some() && !matches {
+        let permitted = !entries.is_empty() && matches;
+        if !entries.is_empty() && !matches {
             self.violation(Violation::AxiomStatement { name: name.clone(), found: digest });
         }
         self.uses.insert(id, AxiomUse { name, digest, dependents: 0, permitted, pinned });

@@ -17,8 +17,8 @@ use std::time::Duration;
 
 use llvtp_ir::{ClosedTerm, IrError, Meta};
 use llvtp_kernel::{
-    BACKENDS, Backends, Capabilities, CheckOptions, EnvError, Environment, LoadError, LoadOptions,
-    Outcome, Output, Report, TermError,
+    BACKENDS, Backends, Capabilities, CheckOptions, Choice, EnvError, Environment, LoadError,
+    LoadOptions, Outcome, Output, Report, TermError,
 };
 use llvtp_theory::{AuditOptions, Manifest, PermittedAxiom};
 use llvtp4lean::{EmitError, ImportError, ImportErrorKind, emit_term};
@@ -567,11 +567,7 @@ unsafe fn check_options(
         permitted.push(PermittedAxiom { name: name.to_owned(), digest });
     }
     if opts.flags & CHECK_NO_DEFAULT_AXIOMS == 0 {
-        for name in &environment.manifest().default_axioms {
-            if !permitted.iter().any(|axiom| axiom.name == *name) {
-                permitted.push(PermittedAxiom { name: name.clone(), digest: None });
-            }
-        }
+        permitted.extend(environment.manifest().permitted_by_default());
     }
     let required = (required.iter())
         // SAFETY: as above.
@@ -630,8 +626,9 @@ pub unsafe extern "C" fn llvtp_check_v1(
         let names = names.iter().map(|&name| unsafe { text(name) });
         let names = names.collect::<Result<Vec<_>, _>>()?;
         let backends = |meta: &Meta| -> Result<Backends<'_>, Failure> {
-            let spec = if spec.is_empty() { &meta.producer_version } else { spec };
-            llvtp_kernel::backends(names, spec).map_err(|error| Failure::new(E_UNAVAILABLE, error))
+            let toolchain = Choice::new(Some(spec).filter(|spec| !spec.is_empty()), meta);
+            llvtp_kernel::backends(names, toolchain)
+                .map_err(|error| Failure::new(E_UNAVAILABLE, error))
         };
         let report = environment.check_with(backends, &options)?;
         outcome = outcome_status(report.outcome);

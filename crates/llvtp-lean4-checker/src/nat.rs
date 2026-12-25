@@ -200,8 +200,25 @@ impl Nat {
         left
     }
 
-    /// The caller makes sure that the result is of reasonable size.
-    pub fn pow(&self, mut exponent: u64) -> Self {
+    /// The power, unless it could have more limbs than this. That is found out
+    /// before anything large is made.
+    pub fn pow_within(&self, exponent: u64, limbs: usize) -> Option<Self> {
+        if self.bits() <= 1 {
+            // Powers of zero and one do not grow.
+            return Some(if exponent == 0 { Self::from(1) } else { self.clone() });
+        }
+        (self.bits().saturating_mul(exponent) <= 64 * limbs as u64).then(|| self.pow(exponent))
+    }
+
+    /// The shifted number, unless it has more limbs than this.
+    pub fn shl_within(&self, bits: u64, limbs: usize) -> Option<Self> {
+        if self.is_zero() {
+            return Some(Self::default());
+        }
+        (self.bits().saturating_add(bits) <= 64 * limbs as u64).then(|| self.shl(bits as usize))
+    }
+
+    fn pow(&self, mut exponent: u64) -> Self {
         let (mut result, mut square) = (Self::from(1), self.clone());
         loop {
             if exponent & 1 == 1 {
@@ -215,7 +232,7 @@ impl Nat {
         }
     }
 
-    pub fn shl(&self, bits: usize) -> Self {
+    fn shl(&self, bits: usize) -> Self {
         if self.is_zero() {
             return Self::default();
         }
@@ -408,6 +425,32 @@ mod tests {
 
     fn sum_order(a: &Nat, b: &Nat) -> Ordering {
         if a.sub(b).is_zero() { Ordering::Less } else { Ordering::Greater }
+    }
+
+    #[test]
+    fn sizes_are_known_before() {
+        let one = Nat::from(1);
+        for bits in 0..64 * 3 {
+            // One more binary digit than the shift.
+            assert_eq!(one.shl_within(bits, 3), Some(one.shl(bits as usize)));
+        }
+        assert_eq!(one.shl_within(64 * 3 - 1, 3).unwrap().limbs(), 3);
+        assert_eq!(one.shl_within(64 * 3, 3), None);
+        assert_eq!(Nat::from(3).shl_within(64 * 3 - 2, 3).unwrap().limbs(), 3);
+        assert_eq!(Nat::from(3).shl_within(64 * 3 - 1, 3), None);
+        assert_eq!(Nat::from(1 << 63).pow_within(3, 3).unwrap().limbs(), 3);
+        assert_eq!(Nat::from(1 << 63).pow_within(4, 3), None);
+        // These would end the process if they were tried.
+        for value in [1, 2, u64::MAX] {
+            assert_eq!(Nat::from(value).shl_within(u64::MAX, usize::MAX >> 6), None);
+        }
+        assert_eq!(Nat::from(2).pow_within(u64::MAX, usize::MAX >> 6), None);
+        // Zero and one stay small, whatever is done.
+        let zero = Nat::default();
+        assert_eq!(zero.shl_within(u64::MAX, 0), Some(zero.clone()));
+        assert_eq!(zero.pow_within(u64::MAX, 0), Some(zero.clone()));
+        assert_eq!(zero.pow_within(0, 0), Some(one.clone()));
+        assert_eq!(one.pow_within(u64::MAX, 0), Some(one.clone()));
     }
 
     #[test]

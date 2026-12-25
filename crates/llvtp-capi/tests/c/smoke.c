@@ -123,6 +123,12 @@ static void check_arguments(void) {
     CHECK(llvtp_buf_free_v1(&buf) == LLVTP_OK);
 }
 
+/* An export without declarations. */
+#define EMPTY(commit, version)                                                      \
+    "{\"meta\":{\"exporter\":{\"name\":\"by hand\",\"version\":\"1\"},"                 \
+    "\"format\":{\"version\":\"3.1.0\"},"                                             \
+    "\"lean\":{\"githash\":\"" commit "\",\"version\":\"" version "\"}}}\n"
+
 static void check_modules(llvtp_buf core, llvtp_buf forged) {
     llvtp_env_options_v1 options = {.struct_size = sizeof options, .max_terms = 10};
     llvtp_env *env;
@@ -151,6 +157,38 @@ static void check_modules(llvtp_buf core, llvtp_buf forged) {
     CHECK(llvtp_export_v1(env, LLVTP_FORMAT_CONTAINER, &buf) == LLVTP_OK);
     CHECK(llvtp_env_free_v1(env) == LLVTP_OK);
 
+    /* What is imported has to be readable again, whatever it was. */
+    size_t size = buf.len;
+    CHECK(llvtp_buf_free_v1(&buf) == LLVTP_OK);
+    options.max_memory = 0;
+    options.max_container_bytes = size;
+    CHECK(llvtp_env_create_v1(&options, &env) == LLVTP_OK);
+    CHECK(llvtp_env_import_v1(env, LLVTP_FORMAT_LEAN4_EXPORT, core.ptr, core.len) == LLVTP_OK);
+    CHECK(llvtp_env_free_v1(env) == LLVTP_OK);
+    options.max_container_bytes = size - 1;
+    CHECK(llvtp_env_create_v1(&options, &env) == LLVTP_OK);
+    CHECK(llvtp_env_import_v1(env, LLVTP_FORMAT_LEAN4_EXPORT, core.ptr, core.len) ==
+          LLVTP_E_LIMIT);
+    CHECK(llvtp_export_v1(env, LLVTP_FORMAT_CONTAINER, &buf) == LLVTP_E_STATE);
+    CHECK(llvtp_env_free_v1(env) == LLVTP_OK);
+
+    /* A module without declarations decides about the revision, also after a failure. */
+    const uint8_t *end = memchr(core.ptr, '\n', core.len);
+    llvtp_buf empty = {core.ptr, (size_t)(end - core.ptr) + 1};
+    int is_new = contains((llvtp_str){empty.ptr, empty.len}, "4.37.0");
+    const char *other = is_new ? EMPTY("611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9", "4.36.0")
+                               : EMPTY("8ace68f13a4e75a6379035dc8cb6366221ca8c1d", "4.37.0");
+    env = load(LLVTP_FORMAT_LEAN4_EXPORT, empty);
+    for (int round = 0; round < 3; round++) {
+        CHECK(llvtp_env_import_v1(env, LLVTP_FORMAT_LEAN4_EXPORT, (const uint8_t *)other,
+                                  strlen(other)) == LLVTP_E_LINK);
+    }
+    CHECK(llvtp_env_import_v1(env, LLVTP_FORMAT_LEAN4_EXPORT, core.ptr, core.len) == LLVTP_OK);
+    CHECK(llvtp_env_free_v1(env) == LLVTP_OK);
+
+    env = load(LLVTP_FORMAT_LEAN4_EXPORT, core);
+    CHECK(llvtp_export_v1(env, LLVTP_FORMAT_CONTAINER, &buf) == LLVTP_OK);
+    CHECK(llvtp_env_free_v1(env) == LLVTP_OK);
     env = load(LLVTP_FORMAT_CONTAINER, buf);
     llvtp_buf again, text;
     /* What does not fit leaves the environment as it was. */
@@ -321,6 +359,50 @@ static void check_terms(llvtp_buf core, llvtp_buf forged) {
     for (size_t at = 0; at < sizeof made / sizeof *made; at++) free(made[at].ptr);
 }
 
+/* An axiom that is given twice must have every digest that is given. */
+static void check_axioms(llvtp_buf core) {
+    llvtp_str backends[] = {str("llvtp")};
+    llvtp_str none = str("");
+    llvtp_str right =
+        str("sha256:5843de38693e5b5db401001f20d8cb69846e4ee6ad0839f44a1ecaa6ae3238ce");
+    llvtp_str wrong =
+        str("sha256:0000000000000000000000000000000000000000000000000000000000000000");
+    const struct {
+        llvtp_str first, second;
+        llvtp_status expected;
+    } cases[] = {
+        {none, none, LLVTP_OK},         {none, right, LLVTP_OK},
+        {right, none, LLVTP_OK},        {right, right, LLVTP_OK},
+        {none, wrong, LLVTP_E_REFUSED}, {wrong, none, LLVTP_E_REFUSED},
+        {right, wrong, LLVTP_E_REFUSED}, {wrong, right, LLVTP_E_REFUSED},
+    };
+    llvtp_env *env = load(LLVTP_FORMAT_LEAN4_EXPORT, core);
+    llvtp_axiom_v1 axioms[] = {
+        {str("propext"), none}, {str("propext"), none}, {str("Quot.sound"), none}};
+    llvtp_check_options_v1 options = {
+        .struct_size = sizeof options,
+        .backends = backends,
+        .backend_count = 1,
+        .axioms = axioms,
+    };
+    llvtp_report *report;
+    for (size_t at = 0; at < sizeof cases / sizeof *cases; at++) {
+        axioms[0].digest = cases[at].first;
+        axioms[1].digest = cases[at].second;
+        options.axiom_count = 3;
+        options.flags = LLVTP_CHECK_NO_DEFAULT_AXIOMS;
+        CHECK(llvtp_check_v1(env, &options, &report) == cases[at].expected);
+        CHECK(llvtp_report_free_v1(report) == LLVTP_OK);
+        /* One digest is enough to override the defaults. */
+        options.axiom_count = 1;
+        options.flags = 0;
+        int is_wrong = axioms[0].digest.ptr == wrong.ptr;
+        CHECK(llvtp_check_v1(env, &options, &report) == (is_wrong ? LLVTP_E_REFUSED : LLVTP_OK));
+        CHECK(llvtp_report_free_v1(report) == LLVTP_OK);
+    }
+    CHECK(llvtp_env_free_v1(env) == LLVTP_OK);
+}
+
 static void check_proofs(llvtp_buf core, llvtp_buf forged, const char *toolchain) {
     llvtp_str backends[] = {str("leanchecker"), str("llvtp"), str("nanoda")};
     llvtp_str required[] = {str("funext")};
@@ -387,6 +469,7 @@ int main(int argc, char **argv) {
     check_modules(core, forged);
     check_files(argv[1], argv[4]);
     check_terms(core, forged);
+    check_axioms(core);
     if (strcmp(argv[3], "-") != 0) check_proofs(core, forged, argv[3]);
     free(core.ptr);
     free(forged.ptr);

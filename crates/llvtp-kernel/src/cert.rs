@@ -49,6 +49,8 @@ pub enum CertError {
     Malformed {
         line: usize,
     },
+    /// The certificate names no checker, so it does not say anything.
+    NoCheckers,
     /// The certificate is about something else.
     Mismatch {
         what: &'static str,
@@ -71,6 +73,7 @@ impl fmt::Display for CertError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Malformed { line } => write!(f, "malformed certificate, line {line}"),
+            Self::NoCheckers => write!(f, "the certificate names no checker"),
             Self::Mismatch { what } => write!(f, "the certificate is for another {what}"),
             Self::UnknownChecker { id, version } => write!(f, "unknown checker {id} {version}"),
             Self::Revoked { id, version, reason } => {
@@ -150,6 +153,9 @@ impl Certificate {
         }
         if self.theory != meta.theory || self.revision != meta.theory_revision {
             return Err(CertError::Mismatch { what: "theory" });
+        }
+        if self.checkers.is_empty() {
+            return Err(CertError::NoCheckers);
         }
         for checker in &self.checkers {
             let (id, version) = (checker.id.clone(), checker.version.clone());

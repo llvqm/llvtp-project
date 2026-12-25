@@ -163,7 +163,9 @@ pub struct DeclDigests {
     /// `exact`, together with everything the declaration depends on.
     pub closure: Digest,
     /// `semantic`, together with everything the declaration depends on. Two
-    /// constants with equal semantic closures mean the same thing.
+    /// declarations with equal semantic closures mean the same thing. Constants of
+    /// one inductive block share it, so it takes the name as well to identify a
+    /// constant. Constants that literals stand for are not dependencies.
     pub semantic_closure: Digest,
 }
 

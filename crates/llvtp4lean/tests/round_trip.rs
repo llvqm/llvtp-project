@@ -70,6 +70,22 @@ fn exports_survive_storage() {
     }
 }
 
+/// Lean writes a level for every universe parameter, and nanoda relies on that.
+#[test]
+fn unused_universe_parameters_are_written() {
+    let source = r#"{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"8ace68f13a4e75a6379035dc8cb6366221ca8c1d","version":"4.37.0"}}}
+{"in":1,"str":{"pre":0,"str":"a"}}
+{"in":2,"str":{"pre":0,"str":"u"}}
+{"il":1,"param":2}
+{"ie":0,"sort":0}
+{"axiom":{"isUnsafe":false,"levelParams":[2],"name":1,"type":0}}
+"#;
+    let module = read(source).unwrap();
+    let emitted = write(&module);
+    assert_eq!(shape(&emitted), shape(source));
+    assert_eq!(encode(&read(&emitted).unwrap()), encode(&module));
+}
+
 /// However an export is divided, the digests and what checkers see are the same.
 #[test]
 fn division_is_only_packaging() {
@@ -216,6 +232,21 @@ fn blocks_are_repeated_as_a_whole() {
         let error = read_into(&mut library, &source[..end], 1, &limits).unwrap_err();
         assert!(matches!(error.kind, ImportErrorKind::Conflict { .. }), "{name}: {error}");
     }
+}
+
+/// Long lines need a lot of memory before there are many of them.
+#[test]
+fn memory_is_limited_with_long_lines() {
+    let meta = fixture("4.35.0").lines().next().unwrap().to_owned();
+    let line = |id: usize| format!(r#"{{"ie":{id},"strVal":"{id}{}"}}"#, "x".repeat(300_000));
+    let source = std::iter::once(meta)
+        .chain((0..100).map(line))
+        .fold(String::new(), |all, line| all + &line + "\n");
+    let limits = Limits { memory: 4 << 20, ..Limits::default() };
+    let error = read_into(&mut Library::new(), &source, usize::MAX, &limits).unwrap_err();
+    assert!(matches!(&error.kind, ImportErrorKind::Ir(IrError::Limit { what: "memory", .. })));
+    // Four megabytes are fourteen lines, and four lines pass between two looks.
+    assert!((8..=22).contains(&error.line), "{}", error.line);
 }
 
 /// An export whose terms do not fit into the memory that is allowed.

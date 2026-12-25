@@ -80,6 +80,7 @@ and proves both `1 + 1 = 2` and `1 + 1 = 1`, and every checker accepts it. LLVTP
 - [LLVTP's own checker](docs/lean4-checker.md): how it follows Lean, and questions about terms
 - [Kernel audit](docs/lean4-audit.md): how the kernels of Lean 4.35.0 to 4.37.1 differ
 - [Formal verification](docs/verification.md): what is proved about the checker, and what is not
+- [Wrong proofs](docs/wrong-proofs.md): what the three checkers say about proofs that are wrong
 - [Trust boundary](docs/trust-boundary.md): what an accepted module rests on
 - [Roadmap](docs/roadmap.md)
 

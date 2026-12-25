@@ -23,6 +23,12 @@ is therefore in both.** What it protects against is mistakes in their implementa
 
 The [differences between revisions](lean4-audit.md) are four switches in `infer.rs`.
 
+In one place it is known to accept more. While Lean checks an inductive type, it
+simplifies universe levels, and if `max` and `imax` are nested several times, it may
+then not recognize that two levels are the same. LLVTP leaves the levels as they are and
+accepts the type. It is a correct one, but Lean rejects it. This was only seen with
+[levels made at random](wrong-proofs.md#where-they-differ).
+
 It compares recursors with those it computes from the types, term by term, and also
 what the module states about a type: the numbers of indices and nested types, and
 whether it is recursive or reflexive. `leanchecker` ignores the latter.
@@ -37,11 +43,26 @@ Reaching a limit makes a check inconclusive. It is never a rejection.
 
 | | Limit |
 |---|---|
-| time | `--timeout` |
+| time | `--timeout`; one operation on large numbers is not interrupted and can take a few seconds |
 | nesting | 512 MiB of stack for each of up to 8 threads |
-| terms made for one declaration | 67 million |
+| terms made for one declaration | 67 million; a number with more than 64 bits counts as one term for every 64 bytes |
 | size of a computed number | 1 MiB; 128 MiB in Lean |
 | digits of a literal | 262,144 |
+
+There is no answer after the time is over, not even if one was found.
+
+**Some work is not covered yet.** A file that is made for it can take much more time or
+memory than these limits say. None of this makes a wrong proof pass:
+
+- `--timeout` begins with the checker. The [audit](theory-abi.md#audit) before it has no
+  time limit. A file of 2 MB with 10,000 constructors that share one long type took 26
+  seconds.
+- `llvtp term type` writes large numbers of the answer in decimal digits, and does not look
+  at the time meanwhile. One number with 8 million binary digits took 29 seconds.
+- Universe levels do not count as terms. A file of 6 MB made the checker use 5 GB.
+
+For files from someone you do not trust, limit the time and memory of the whole process as
+well.
 
 The modules themselves count towards `--max-memory`, what is made while checking does
 not. The peak was 870 MB for `Init`, 1.1 GB for `Init`, `Std` and `Lean` together, and
@@ -97,11 +118,14 @@ of Lean's kernel does not find them equal.
   ignores.
 - About 5,400 random inductive types, compared with Lean's kernel: the same verdicts,
   the same recursors, and the same reasons for rejection.
-
+- [Wrong proofs](wrong-proofs.md), made by hand and at random, are compared with
+  `leanchecker` and `nanoda`, and damaged versions of the checker show which of its rules
+  these tests would miss.
 - Universe levels, substitution and arithmetic are compared with models that are
   [proved to be right](verification.md).
 
-The whole libraries were checked and the two random comparisons made once, by hand, on
-a Mac with Apple silicon. They are not part of the tests in this repository, so CI does
-not repeat them on Linux. The checker was written by Claude, an AI model. Nobody has
-reviewed it yet, and most of it is [not verified](verification.md#what-is-not-modelled).
+The whole libraries were checked and the comparisons of 3,200 exports and 5,400 types
+made once, by hand, on a Mac with Apple silicon. They are not part of the tests in this
+repository, so CI does not repeat them on Linux. The checker was written by Claude, an AI
+model. Nobody has reviewed it yet, and most of it is
+[not verified](verification.md#what-is-not-modelled).
