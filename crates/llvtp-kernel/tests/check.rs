@@ -1,11 +1,14 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use llvtp_ir::{IrError, Library, Limits, encode};
+use llvtp_ir::{
+    BinderInfo, Decl, Expr, Head, IrError, LevelId, Library, Limits, Meta, ModuleBuilder, Name,
+    NameId, encode,
+};
 use llvtp_kernel::{
-    Backend, Capabilities, CertError, Certificate, CheckOptions, EnvError, Environment, Files,
-    Input, Job, LeanChecker, LeanExport, LoadError, LoadOptions, Loaded, Modules, Nanoda, Native,
-    Outcome, Output, Report, Toolchain, Verdict,
+    Backend, Capabilities, CertError, Certificate, CheckOptions, Choice, EnvError, Environment,
+    Files, Input, Job, LeanChecker, LeanExport, LoadError, LoadOptions, Loaded, Modules, Nanoda,
+    Native, Outcome, Output, Report, Toolchain, Verdict,
 };
 use llvtp_theory::{AuditOptions, Manifest, PermittedAxiom, Revocation};
 
@@ -136,6 +139,98 @@ fn forgeries_never_reach_a_checker() {
     }
 }
 
+/// A module with one axiom, and with metadata that says whatever is wanted.
+fn labelled(change: impl FnOnce(&mut Meta)) -> Environment {
+    let first = source("core-4.37.0").lines().next().unwrap().to_owned() + "\n";
+    let mut meta = modules(&environment_with(Manifest::lean4(), &first))[0].module.meta().clone();
+    change(&mut meta);
+    let mut builder = ModuleBuilder::new(Limits::default());
+    let prop = builder.expr(Expr::Sort(LevelId::ZERO)).unwrap();
+    let text = builder.string("p").unwrap();
+    let name = builder.name(Name::Str(NameId::ANONYMOUS, text)).unwrap();
+    // `∀ p : Prop, Prop`
+    let ty = builder.expr(Expr::Pi { name, info: BinderInfo::Default, ty: prop, body: prop });
+    let head = Head { name, level_params: Box::new([]), ty: ty.unwrap() };
+    builder.add_decl(Decl::Axiom { head, is_unsafe: false }).unwrap();
+    let mut environment = Environment::new(Manifest::lean4(), LoadOptions::default());
+    environment.load_containers(&encode(&builder.finish(meta))[..]).unwrap();
+    environment
+}
+
+/// Starting a checker of the release that a file names means starting a program, so
+/// the file must not choose which.
+#[test]
+fn files_do_not_choose_programs() {
+    let calls = AtomicUsize::new(0);
+    let check = |environment: &Environment| {
+        calls.store(0, Ordering::Relaxed);
+        let backends = |meta: &Meta| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(Choice::new(None, meta), Choice::Release(&meta.producer_version));
+            assert_eq!(Choice::new(Some("x/y"), meta), Choice::Given("x/y"));
+            let accept = Fake::new(Verdict::Accepted);
+            Ok::<_, EnvError>(vec![Box::new(accept) as Box<dyn Backend>])
+        };
+        let report = environment.check_with(backends, &CheckOptions::default()).unwrap();
+        (report.outcome, calls.load(Ordering::Relaxed))
+    };
+    assert_eq!(check(&labelled(|_| ())), (Outcome::Accepted, 1));
+    let changes: [fn(&mut Meta); 7] = [
+        |meta| meta.producer_version = "4.37.9".into(),
+        |meta| meta.producer_version = "/tmp/lean".into(),
+        |meta| meta.producer_version = "../lean".into(),
+        |meta| meta.producer_name = "other".into(),
+        |meta| meta.producer_commit = "0".repeat(40),
+        |meta| meta.theory_revision = 1,
+        |meta| meta.theory = "other".into(),
+    ];
+    for change in changes {
+        let environment = labelled(change);
+        assert_eq!(check(&environment), (Outcome::Refused, 0));
+    }
+
+    // Even if it were asked, a release is never looked for at a path.
+    for version in ["/tmp/lean", "../lean", "4.37.0/../x", "4.37.0 ", "", "v4.37.0", "~"] {
+        let error = Toolchain::release(version).unwrap_err();
+        assert!(error.to_string().contains("not a version"), "{error}");
+    }
+}
+
+/// With the way in which the command line and the C interface choose checkers.
+#[cfg(unix)]
+#[test]
+fn directories_are_only_taken_from_the_user() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = llvtp4lean::TempDir::new().unwrap();
+    std::fs::create_dir(dir.path().join("bin")).unwrap();
+    let started = dir.path().join("started");
+    for program in ["lean", "leanchecker", "leanexport", "nanoda_bin"] {
+        let path = dir.path().join("bin").join(program);
+        std::fs::write(&path, format!("#!/bin/sh\ntouch '{}'\n", started.display())).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = dir.path().to_str().unwrap().to_owned();
+    let check = |environment: &Environment, given: Option<&str>| {
+        let backends =
+            |meta: &Meta| Ok(llvtp_kernel::backends(["leanchecker"], Choice::new(given, meta))?);
+        environment.check_with::<Box<dyn std::error::Error>>(backends, &CheckOptions::default())
+    };
+    let report = check(&labelled(|meta| meta.producer_version = path.clone()), None).unwrap();
+    assert_eq!(report.outcome, Outcome::Refused);
+    assert!(!started.exists(), "the file started a program");
+    // It is no toolchain, but the user asked for it. Linux does not start a program while
+    // a process has it open for writing, and that can be one that another test starts.
+    for _ in 0..100 {
+        check(&labelled(|_| ()), Some(&path)).unwrap_err();
+        if started.exists() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("the program was not started");
+}
+
 #[test]
 fn axioms_are_judged_by_use_and_statement() {
     let environment = environment("core-4.37.0");
@@ -167,9 +262,92 @@ fn axioms_are_judged_by_use_and_statement() {
     assert_eq!(check(Some(both.clone()), &[]).outcome, Outcome::Accepted);
 
     // An explicit digest replaces the theory's pin.
-    let mut wrong = both;
-    wrong[0].digest = Some(environment.library().digest(0));
+    let other = Some(environment.library().digest(0));
+    let mut wrong = both.clone();
+    wrong[0].digest = other;
     assert_eq!(check(Some(wrong), &[]).outcome, Outcome::Refused);
+
+    // If an axiom is given more than once, the order makes no difference, and no
+    // digest is dropped.
+    let right = audit.axioms.iter().find(|axiom| axiom.name == "propext").unwrap().digest;
+    let right = Some(right);
+    for (digests, expected) in [
+        ([None, None], Outcome::Accepted),
+        ([None, right], Outcome::Accepted),
+        ([right, right], Outcome::Accepted),
+        ([None, other], Outcome::Refused),
+        ([right, other], Outcome::Refused),
+    ] {
+        for order in [[0, 1], [1, 0]] {
+            let mut axioms = both.clone();
+            axioms[0].digest = digests[order[0]];
+            axioms.push(PermittedAxiom { digest: digests[order[1]], ..axiom("propext") });
+            assert_eq!(check(Some(axioms), &[]).outcome, expected, "{digests:?}");
+        }
+    }
+}
+
+/// Adds axioms with these names, and a definition that uses each.
+fn with_axioms(text: &str, names: &[&str]) -> String {
+    let last = |key: &str| {
+        let number = |line: &str| {
+            let (_, rest) = line.split_once(key)?;
+            rest[..rest.find([',', '}'])?].parse::<u32>().ok()
+        };
+        text.lines().filter_map(number).max().unwrap()
+    };
+    let (mut name, mut term) = (last("\"in\":"), last("\"ie\":") + 1);
+    let prop = term;
+    let mut text = format!("{text}{{\"ie\":{prop},\"sort\":0}}\n");
+    for axiom in names {
+        (name, term) = (name + 2, term + 1);
+        let (own, user) = (name - 1, name);
+        text += &format!(
+            r#"{{"in":{own},"str":{{"pre":0,"str":"{axiom}"}}}}
+{{"in":{user},"str":{{"pre":{own},"str":"user"}}}}
+{{"axiom":{{"isUnsafe":false,"levelParams":[],"name":{own},"type":{prop}}}}}
+{{"const":{{"name":{own},"us":[]}},"ie":{term}}}
+{{"def":{{"all":[{user}],"hints":"opaque","levelParams":[],"name":{user},"safety":"safe","type":{prop},"value":{term}}}}}
+"#
+        );
+    }
+    text
+}
+
+/// nanoda is told the names of the permitted axioms in another way than LLVTP shows them.
+#[test]
+fn axioms_can_have_any_name() {
+    let names = ["plain", "with space", "one.part", "a=b", "é", "»", "1"];
+    let shown = ["plain", "«with space»", "«one.part»", "a=b", "é"];
+    for version in ["4.35.0", "4.36.0", "4.37.0"] {
+        let Some((lean, nanoda)) = real_backends(version) else { continue };
+        let text = with_axioms(&source(&format!("core-{version}")), &names);
+        let environment = environment_with(Manifest::lean4(), &text);
+        let checkers: [&dyn Backend; 3] = [&lean, &Native, &nanoda];
+        let report = run(&environment, &checkers, &CheckOptions::default());
+        assert_eq!(report.outcome, Outcome::Refused);
+        assert_eq!(report.diagnostics.len(), names.len());
+        let found: Vec<String> = (modules(&environment).iter())
+            .flat_map(|loaded| {
+                let module = &loaded.module;
+                let axioms = module.decl_ids().map(|id| module.decl(id));
+                let axioms = axioms.filter(|decl| matches!(decl, Decl::Axiom { .. }));
+                axioms.map(|decl| module.display_name(decl.name())).collect::<Vec<_>>()
+            })
+            .filter(|name| name != "sorryAx")
+            .collect();
+        assert!(shown.iter().all(|name| found.iter().any(|found| found == name)), "{found:?}");
+        let permit = |name: &String| PermittedAxiom { name: name.clone(), digest: None };
+        let axioms: Vec<PermittedAxiom> = found.iter().map(permit).collect();
+        let audit = |axioms| options(AuditOptions { axioms: Some(axioms), required: vec![] });
+        let report = run(&environment, &checkers, &audit(axioms.clone()));
+        assert_eq!((report.outcome, report.checkers.len()), (Outcome::Accepted, 3));
+        // For the audit, `one.part` and `«one.part»` are different names.
+        let mut other = axioms;
+        other.iter_mut().find(|axiom| axiom.name == "«one.part»").unwrap().name = "one.part".into();
+        let report = run(&environment, &checkers, &audit(other));
+        assert_eq!(report.outcome, Outcome::Refused);
+    }
 }
 
 #[test]
@@ -222,6 +400,56 @@ fn audits_compare_what_is_stored_about_types() {
         let report = outcome(&source.replace(acc, &changed));
         assert_eq!(report.outcome, Outcome::Refused, "{wrong}");
         assert!(report.diagnostics[0].contains("the type `Acc`"), "{:?}", report.diagnostics);
+    }
+}
+
+/// Lean's checker takes the parameters of a block from one of its types, and does not
+/// look at what the others say.
+#[test]
+fn audits_compare_the_parts_of_a_block() {
+    let accept = Fake::new(Verdict::Accepted);
+    let source = source("rules-4.37.0");
+    let (line, block) = (source.lines().filter(|line| line.contains("\"inductive\"")))
+        .map(|line| (line, serde_json::from_str::<serde_json::Value>(line).unwrap()))
+        .find(|(_, block)| block["inductive"]["types"].as_array().unwrap().len() == 2)
+        .unwrap();
+    let whole = environment_with(Manifest::lean4(), &source);
+    let certificate = run(&whole, &[&accept], &CheckOptions::default()).certificate.unwrap();
+    let own = block["inductive"]["types"][0]["name"].clone();
+
+    let one = || serde_json::json!(1);
+    for (path, value) in [
+        ("types/0/levelParams", serde_json::json!([own])),
+        ("types/1/levelParams", serde_json::json!([own])),
+        ("types/0/numParams", one()),
+        ("types/1/numParams", one()),
+        ("types/0/all", serde_json::json!([own])),
+        ("types/1/all", serde_json::json!([own])),
+        ("types/1/all", serde_json::json!([own, own])),
+        ("ctors/0/levelParams", serde_json::json!([own])),
+        ("ctors/0/numParams", one()),
+        ("ctors/0/numFields", one()),
+        ("ctors/0/cidx", one()),
+        ("recs/0/numParams", one()),
+        ("recs/1/all", serde_json::json!([own])),
+        ("recs/1/levelParams", serde_json::json!([1, 2, 3])),
+    ] {
+        let mut changed = block.clone();
+        let part = changed.pointer_mut(&format!("/inductive/{path}")).unwrap();
+        assert_ne!(*part, value, "{path}");
+        *part = value;
+        let changed = source.replace(line, &changed.to_string());
+        let environment = environment_with(Manifest::lean4(), &changed);
+        let calls = accept.calls.load(Ordering::Relaxed);
+        let report = run(&environment, &[&accept], &CheckOptions::default());
+        assert_eq!(report.outcome, Outcome::Refused, "{path}");
+        assert!(report.diagnostics[0].contains("Rules.Even"), "{path}: {:?}", report.diagnostics);
+        assert_eq!(accept.calls.load(Ordering::Relaxed), calls);
+        // Nor can a certificate be written for it by hand.
+        let module = environment.library().digest(0);
+        let forged = Certificate { module, ..certificate.clone() };
+        let error = environment.validate(&forged).unwrap().unwrap_err();
+        assert!(matches!(error, CertError::Audit(_)), "{path}: {error}");
     }
 }
 
@@ -353,6 +581,9 @@ fn certificates_are_bound_to_their_module() {
     assert!(matches!(error, CertError::Audit(_)), "{error}");
     let error = validate(&without(" sorryAx"), &first).unwrap_err();
     assert_eq!(error, CertError::Mismatch { what: "set of axioms" });
+    // One that names no checker says nothing, even if it was not read from a text.
+    let empty = Certificate { checkers: Vec::new(), ..certificate.clone() };
+    assert_eq!(first.validate(&empty).unwrap(), Err(CertError::NoCheckers));
 
     for broken in [
         "",
@@ -417,8 +648,10 @@ fn lean_4_37_0_accepts_its_library() {
 /// enough for the modules of each release.
 #[test]
 fn own_checker_needs_no_toolchain() {
-    let checkers = || llvtp_kernel::backends(["llvtp"], "no such toolchain").unwrap();
-    let missing = llvtp_kernel::backends(["llvtp", "leanchecker"], "no such toolchain");
+    let checkers =
+        || llvtp_kernel::backends(["llvtp"], Choice::Given("no such toolchain")).unwrap();
+    let missing =
+        llvtp_kernel::backends(["llvtp", "leanchecker"], Choice::Given("no such toolchain"));
     assert!(missing.err().unwrap().to_string().contains("no such toolchain"));
     let check = |environment: &Environment| {
         let backends = |_: &_| Ok::<_, EnvError>(checkers());
@@ -635,6 +868,58 @@ fn failed_loading_changes_nothing() {
         found: "lean4 1".into(),
     });
     assert_eq!(format!("{:?}", other.kind), format!("{conflict:?}"));
+
+    // A module without declarations decides about the theory, too, and still does
+    // after a failure.
+    let first = source("core-4.37.0").lines().next().unwrap().to_owned() + "\n";
+    let mut environment = environment_with(Manifest::lean4(), &first);
+    assert!(environment.library().is_empty());
+    let (digest, bytes) = (environment.library().digest(0), written(&environment));
+    for _ in 0..3 {
+        let error = environment.load_lean_export(source("core-4.36.0").as_bytes()).unwrap_err();
+        assert!(error.to_string().contains("lean4 1"), "{error}");
+        assert_eq!(environment.library().digest(0), digest);
+        assert_eq!(written(&environment), bytes);
+    }
+    environment.load_lean_export(source("core-4.37.0").as_bytes()).unwrap();
+    run(&environment, &[&accept], &CheckOptions::default());
+
+    // Without any module, everything can still be loaded after a failure.
+    let mut environment = Environment::new(Manifest::lean4(), LoadOptions::default());
+    let broken = [&parts[0][..], &broken].concat();
+    assert!(matches!(load_error(&mut environment, &broken), IrError::DigestMismatch { .. }));
+    environment.load_lean_export(source("core-4.36.0").as_bytes()).unwrap();
+}
+
+/// What was imported has to be readable again under the same limits.
+#[test]
+fn imports_respect_the_size_of_containers() {
+    let text = source("core-4.37.0");
+    for module_terms in [100, usize::MAX] {
+        let options = LoadOptions { module_terms, ..LoadOptions::default() };
+        let mut whole = Environment::new(Manifest::lean4(), options);
+        whole.load_lean_export(text.as_bytes()).unwrap();
+        let sizes: Vec<u64> =
+            modules(&whole).iter().map(|loaded| encode(&loaded.module).len() as u64).collect();
+        assert_eq!(sizes.len() > 1, module_terms == 100);
+        let largest = *sizes.iter().max().unwrap();
+        let load = |container_bytes: u64| {
+            let limits = Limits { container_bytes, ..Limits::default() };
+            let options = LoadOptions { module_terms, limits };
+            let mut environment = Environment::new(Manifest::lean4(), options);
+            let result = environment.load_lean_export(text.as_bytes());
+            (environment, result)
+        };
+        // The limit is for each, not for all together.
+        let (environment, result) = load(largest);
+        result.unwrap();
+        assert_eq!(written(&environment), written(&whole));
+        run(&environment, &[&Fake::new(Verdict::Accepted)], &CheckOptions::default());
+        let (environment, result) = load(largest - 1);
+        let error = result.unwrap_err();
+        assert!(matches!(&error, EnvError::Load(LoadError::Ir(IrError::Limit { .. }))), "{error}");
+        assert!(environment.library().is_empty());
+    }
 }
 
 /// A module says what its imports have to be. Put on top of something else, it

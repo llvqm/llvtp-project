@@ -1,6 +1,7 @@
 use std::io::Write;
 use std::time::Duration;
 
+use llvtp_ir::unquoted;
 use llvtp4lean::TempDir;
 use serde_json::json;
 
@@ -62,11 +63,18 @@ impl Backend for Nanoda {
             Ok(path) => path,
             Err(error) => return Verdict::Inconclusive(error),
         };
+        // nanoda compares names as text without quotes, so it cannot tell `«a.b»`
+        // from `a.b`. That does no harm: the audit, which can, has already
+        // decided about the axioms, and these are all that the modules have.
+        let axioms: Option<Vec<String>> = job.axioms().iter().map(|name| unquoted(name)).collect();
+        let Some(axioms) = axioms else {
+            return Verdict::Inconclusive("an axiom has a name that nanoda cannot be told".into());
+        };
         let config = json!({
             "export_file_path": export,
             "use_stdin": false,
             "num_threads": self.threads,
-            "permitted_axioms": job.axioms(),
+            "permitted_axioms": axioms,
             "unpermitted_axiom_hard_error": true,
             "nat_extension": true,
             "string_extension": true,

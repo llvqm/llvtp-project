@@ -6,7 +6,7 @@ use std::fmt;
 
 use crate::backend::{Backend, Capabilities};
 use crate::check::Backends;
-use crate::toolchain::{Toolchain, ToolchainError};
+use crate::toolchain::{Choice, Toolchain, ToolchainError};
 use leanchecker::LeanChecker;
 use nanoda::Nanoda;
 use native::Native;
@@ -45,12 +45,12 @@ pub fn capabilities(name: &str) -> Option<Capabilities> {
 /// Finds checkers by name. The toolchain is needed only for external ones.
 pub fn backends<'a>(
     names: impl IntoIterator<Item = &'a str>,
-    toolchain: &str,
+    toolchain: Choice<'_>,
 ) -> Result<Backends<'static>, BackendError> {
     let mut found = None;
     let mut toolchain = || match &found {
         Some(toolchain) => Ok(Toolchain::clone(toolchain)),
-        None => Toolchain::find(toolchain).inspect(|new| found = Some(new.clone())),
+        None => toolchain.find().inspect(|new| found = Some(new.clone())),
     };
     let mut start = |name: &str| -> Result<Box<dyn Backend>, BackendError> {
         Ok(match name {

@@ -3,7 +3,7 @@ use std::path::Path;
 
 use llvtp_ir::{
     BinderInfo, Constructor, Decl, Digest, Expr, ExprId, Head, InductiveBlock, InductiveType,
-    Level, LevelId, Library, Limits, Module, ModuleBuilder, Name, NameId, Recursor,
+    Level, LevelId, Library, Limits, Module, ModuleBuilder, ModuleDigests, Name, NameId, Recursor,
 };
 use llvtp_lean4_checker::{Loader, Options, Outcome, Program};
 use llvtp_theory::Manifest;
@@ -91,6 +91,41 @@ fn limits_give_no_answer() {
     assert!(error.to_string().contains("terms"), "{error}");
 }
 
+/// Lean adds all four constants of quotients at once, and `Quot.lift` needs `Eq`.
+#[test]
+fn quotients_need_equality() {
+    let core = fixture("core-4.37.0");
+    let is_decl = |line: &str| {
+        ["axiom", "def", "thm", "opaque", "quot", "inductive"]
+            .iter()
+            .any(|kind| line.starts_with(&format!("{{\"{kind}\"")))
+    };
+    let quot = core.lines().position(|line| line.starts_with("{\"quot\"")).unwrap();
+    let name = core.lines().find(|line| line.contains(r#""str":{"pre":0,"str":"Eq"}"#)).unwrap();
+    let id: String = name.chars().filter(char::is_ascii_digit).collect();
+    let id = id.strip_suffix('0').unwrap();
+    let mentions = format!("\"induct\":{id},");
+    let eq = core.lines().take(quot).find(|line| line.contains(&mentions));
+    assert!(eq.is_some());
+    let export = |with_eq: bool| -> String {
+        (core.lines().take(quot + 1).enumerate())
+            .filter(|&(at, line)| !is_decl(line) || at == quot || with_eq && Some(line) == eq)
+            .map(|(_, line)| format!("{line}\n"))
+            .collect()
+    };
+    for revision in [1, 3] {
+        // In the same module, and in the one before.
+        for (terms, count) in [(usize::MAX, 1), (1, 2)] {
+            let (modules, _) = import(&export(true), terms).unwrap();
+            assert_eq!(modules.len(), count);
+            assert_eq!(check(&modules, revision), Outcome::Correct);
+        }
+        let (modules, _) = import(&export(false), usize::MAX).unwrap();
+        let expected = wrong("Quot", "needs the usual definition of Eq");
+        assert_eq!(check(&modules, revision), expected);
+    }
+}
+
 /// Changes one entry at a time in what an export says about inductive types.
 #[test]
 fn recorded_properties_are_compared() {
@@ -133,9 +168,10 @@ fn recorded_properties_are_compared() {
 }
 
 /// An inductive type to be written down in a few words. Terms are written like
-/// `(-> (List@0 T) T)`: `->` makes function types and `fun` functions, numbers
-/// are bound variables, counted from the inside, and constants have their levels
-/// after an `@`.
+/// `(-> (List@0 T) T)`: `->` makes function types and `fun` functions, `.S` takes the
+/// first field of a structure `S`, numbers are bound variables, counted from the
+/// inside, numbers after a `#` and texts after a `"` are literals, and constants have
+/// their levels after an `@`.
 struct Given<'a> {
     params: u32,
     /// Name and type.
@@ -176,6 +212,14 @@ impl Writer<'_> {
         if let Ok(index) = atom.parse() {
             return self.builder.expr(Expr::BVar(index)).unwrap();
         }
+        if let Some(text) = atom.strip_prefix('"') {
+            let text = self.builder.string(text).unwrap();
+            return self.builder.expr(Expr::StrLit(text)).unwrap();
+        }
+        if let Some(digits) = atom.strip_prefix('#') {
+            let digits = self.builder.string(digits).unwrap();
+            return self.builder.expr(Expr::NatLit(digits)).unwrap();
+        }
         match atom {
             "Prop" => return self.sort(0),
             "Type" => return self.sort(1),
@@ -206,7 +250,8 @@ impl Writer<'_> {
             "(" => {}
             atom => return self.atom(atom),
         }
-        let kind = tokens.clone().next().filter(|token| matches!(*token, "->" | "fun"));
+        let kind = tokens.clone().next();
+        let kind = kind.filter(|token| matches!(*token, "->" | "fun") || token.starts_with('.'));
         if kind.is_some() {
             tokens.next();
         }
@@ -215,6 +260,12 @@ impl Writer<'_> {
             parts.push(self.next_term(tokens));
         }
         tokens.next();
+        if let Some(path) = kind.and_then(|kind| kind.strip_prefix('.')) {
+            // Makes the structure known.
+            self.atom(path);
+            let (type_name, value) = (self.name(path), parts[0]);
+            return self.builder.expr(Expr::Proj { type_name, index: 0, value }).unwrap();
+        }
         let (name, info) = (NameId::ANONYMOUS, BinderInfo::Default);
         let mut add = |expr| self.builder.expr(expr).unwrap();
         let Some(kind) = kind else {
@@ -248,9 +299,21 @@ fn arity(ty: &str) -> u32 {
     count
 }
 
-/// Checks an inductive type on top of the examples for all rules.
+/// Checks an inductive type on top of the examples for all rules and an axiom with a
+/// reserved name.
 fn judge(given: &Given<'_>) -> Outcome {
-    let (mut modules, library) = import(&fixture("rules-4.37.0"), usize::MAX).unwrap();
+    let (mut modules, mut library) = import(&fixture("rules-4.37.0"), usize::MAX).unwrap();
+    let mut writer = Writer {
+        builder: ModuleBuilder::new(Limits::default()),
+        library: &library,
+        digests: HashMap::new(),
+    };
+    let head = writer.head("_nested.a", "Type");
+    writer.builder.add_decl(Decl::Axiom { head, is_unsafe: false }).unwrap();
+    let axiom = writer.builder.finish(modules[0].meta().clone());
+    let digests = ModuleDigests::compute(&axiom, &Limits::default()).unwrap();
+    library.link(&axiom, &digests, &Limits::default()).unwrap();
+    modules.push(axiom);
     let mut writer = Writer {
         builder: ModuleBuilder::new(Limits::default()),
         library: &library,
@@ -311,12 +374,103 @@ fn judge(given: &Given<'_>) -> Outcome {
     check(&modules, 3)
 }
 
+/// A theorem about two equal things on top of the examples for all rules, proved by
+/// `Eq.refl`.
+fn equation(ty: &str, left: &str, right: &str) -> Program {
+    let (mut modules, library) = import(&fixture("rules-4.37.0"), usize::MAX).unwrap();
+    let mut writer = Writer {
+        builder: ModuleBuilder::new(Limits::default()),
+        library: &library,
+        digests: HashMap::new(),
+    };
+    let head = writer.head("equation", &format!("(Eq@1 {ty} {left} {right})"));
+    let value = writer.term(&format!("(Eq.refl@1 {ty} {left})"));
+    let all = Box::new([head.name]);
+    writer.builder.add_decl(Decl::Theorem { head, value, all }).unwrap();
+    let meta = modules[0].meta().clone();
+    modules.push(writer.builder.finish(meta));
+    program(&modules)
+}
+
+fn unfinished(program: &Program, options: &Options) -> String {
+    match program.check(options) {
+        Outcome::Unfinished { declaration: Some(name), reason } if name == "equation" => reason,
+        other => panic!("{other:?}"),
+    }
+}
+
+const TOO_LARGE: &str = "numbers are too large";
+const TOO_MANY: &str = "too many terms";
+
+#[test]
+fn sizes_of_numbers_are_limited() {
+    let usual = Options::new(3);
+    let last_digit =
+        |number: &str, digit: &str| equation("Nat", &format!("(Nat.mod {number} #2)"), digit);
+    // The largest power of two that has 1 MiB, and the next one.
+    let shifted = |bits: u64| last_digit(&format!("(Nat.shiftLeft #1 #{bits})"), "#0");
+    assert_eq!(shifted((1 << 23) - 1).check(&usual), Outcome::Correct);
+    for bits in [1 << 23, u64::from(u32::MAX), u64::MAX] {
+        assert_eq!(unfinished(&shifted(bits), &usual), TOO_LARGE);
+    }
+    // Zero and one do not grow.
+    for (term, digit) in [
+        ("(Nat.shiftLeft #0 #4294967295)", "#0"),
+        ("(Nat.pow #0 #4294967295)", "#0"),
+        ("(Nat.pow #1 #4294967295)", "#1"),
+    ] {
+        assert_eq!(last_digit(term, digit).check(&usual), Outcome::Correct, "{term}");
+    }
+    assert_eq!(unfinished(&last_digit("(Nat.pow #2 #4294967295)", "#0"), &usual), TOO_LARGE);
+}
+
+#[test]
+fn large_numbers_and_texts_count_as_terms() {
+    let usual = Options { threads: 1, ..Options::new(3) };
+    let few = Options { terms: 100_000, ..usual.clone() };
+    let large = "(Nat.shiftLeft #1 #8388000)";
+    // Each of these numbers needs as much memory as 16,384 terms.
+    let digits = (1..=8).fold("#0".to_owned(), |sum, number| {
+        format!("(Nat.add {sum} (Nat.mod (Nat.add {large} #{number}) #2))")
+    });
+    let digits = equation("Nat", &digits, "#4");
+    assert_eq!(digits.check(&usual), Outcome::Correct);
+    assert_eq!(unfinished(&digits, &few), TOO_MANY);
+
+    // Every step of the recursion makes another large number.
+    let recursion = format!("(Nat.rec@1 (fun Nat Nat) #0 (fun Nat Nat 0) {large})");
+    assert_eq!(unfinished(&equation("Nat", &recursion, "#1"), &few), TOO_MANY);
+
+    // A text becomes a list with some terms for each character.
+    let text = "a".repeat(100_000);
+    let text = equation("String", &format!("\"{text}"), "(String.ofList (List.nil@0 Char))");
+    let expected = wrong("equation", "does not have its type");
+    assert_eq!(text.check(&usual), expected);
+    assert_eq!(unfinished(&text, &few), TOO_MANY);
+}
+
+/// One operation is not interrupted, but there is no answer after it.
+#[test]
+fn no_answer_comes_too_late() {
+    let divisor = "(Nat.add (Nat.shiftLeft #1 #500000) #1)";
+    let slow = format!("(Nat.mod (Nat.mod (Nat.shiftLeft #1 #1000000) {divisor}) #2)");
+    let slow = equation("Nat", &slow, "#5");
+    let usual = Options { threads: 1, ..Options::new(3) };
+    assert_eq!(slow.check(&usual), wrong("equation", "does not have its type"));
+    let timeout = Some(std::time::Duration::from_millis(3));
+    match slow.check(&Options { timeout, ..usual }) {
+        Outcome::Unfinished { reason, .. } => assert_eq!(reason, "out of time"),
+        other => panic!("{other:?}"),
+    }
+}
+
 /// Types that would make the theory inconsistent, or that Lean does not accept
 /// for other reasons. None of them has its recursors, which are compared last.
 #[test]
 fn bad_inductive_types_are_rejected() {
     let plain = &[("T", "Type")][..];
     let with_param = &[("T", "(-> Type Type)")][..];
+    let reserved = "uses the reserved prefix _nested";
     let position = "T.mk has a type of its block in a wrong position";
     let occurrence = "mentions one of its types with other parameters or levels";
     let missing = "has a wrong number of recursors";
@@ -373,12 +527,13 @@ fn bad_inductive_types_are_rejected() {
             plain,
             &[(0, "T.mk", "(-> T (Eq@1 T 0 0) T)")],
         ),
-        (
-            "uses the reserved prefix _nested",
-            0,
-            &[("_nested.T", "Type")],
-            &[(0, "_nested.T.mk", "_nested.T")],
-        ),
+        (reserved, 0, &[("_nested.T", "Type")], &[(0, "_nested.T.mk", "_nested.T")]),
+        // In a constructor and in the type itself, of a constant and of a structure.
+        (reserved, 0, plain, &[(0, "T.mk", "(-> _nested.a T)")]),
+        (reserved, 0, plain, &[(0, "T.mk", "(-> (._nested.a Prop) T)")]),
+        (reserved, 0, &[("T", "(-> _nested.a Type)")], &[]),
+        (reserved, 0, &[("T", "(-> (._nested.a Prop) Type)")], &[]),
+        (reserved, 0, &[("S", "Type"), ("T", "(-> _nested.a Type)")], &[]),
     ];
     for (reason, params, types, ctors) in cases {
         let given = Given { params: *params, types, ctors, recursors: &[] };

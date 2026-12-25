@@ -17,8 +17,10 @@ use crate::spill::{Record, Spill, Strings};
 /// Longest accepted line. The longest one in Lean's own library has 0.2 MB.
 const MAX_LINE: u64 = 64 << 20;
 
-/// How often memory is compared with its limit, in lines.
-const LINES_PER_CHECK: u64 = 4096;
+/// How often memory is compared with its limit, in lines and in bytes. Lines can be
+/// long, so it takes both.
+const LINES_PER_CHECK: u32 = 4096;
+const BYTES_PER_CHECK: usize = 1 << 20;
 
 /// Number of terms at which a module is closed by default.
 pub const MODULE_TERMS: usize = 1 << 18;
@@ -134,6 +136,8 @@ pub struct Importer<'a, R> {
     module_terms: usize,
     input: R,
     line: u64,
+    /// Lines and bytes since memory was last compared with its limit.
+    unchecked: (u32, usize),
     buffer: Vec<u8>,
     meta: Option<Meta>,
     export: Export,
@@ -170,6 +174,7 @@ impl<'a, R: BufRead> Importer<'a, R> {
             module_terms: module_terms.max(1),
             input,
             line: 0,
+            unchecked: (0, 0),
             buffer: Vec::new(),
             meta: None,
             export: Export::new(cache_size(&limits)),
@@ -206,7 +211,10 @@ impl<'a, R: BufRead> Importer<'a, R> {
                 break;
             }
             self.record(library)?;
-            if self.line.is_multiple_of(LINES_PER_CHECK) {
+            self.unchecked.0 += 1;
+            self.unchecked.1 += self.buffer.len();
+            if self.unchecked.0 >= LINES_PER_CHECK || self.unchecked.1 >= BYTES_PER_CHECK {
+                self.unchecked = (0, 0);
                 self.check_memory(library)?;
             }
             if self.known.builder.term_count() >= self.module_terms {

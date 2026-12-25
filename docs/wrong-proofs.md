@@ -11,7 +11,7 @@ other, and compares what [LLVTP's own checker](lean4-checker.md), `leanchecker` 
 ## How they are made
 
 **By hand.** [attacks.lean](../tests/fixtures/attacks.lean) and
-[attacks.rs](../crates/llvtp-adversary/src/attacks.rs) have 171 attacks. Each breaks
+[attacks.rs](../crates/llvtp-adversary/src/attacks.rs) have 185 attacks. Each breaks
 one rule, and many of them would prove `False` if the rule were not enforced. Those that
 Lean cannot express, even with its own checks switched off, are made by changing the
 export: a proof that uses itself, a proposition with two different proofs, a recursor
@@ -51,8 +51,8 @@ of [revisions](theory-abi.md#revisions) 1 and 3. `leanchecker` came from Lean 4.
 
 **None of the 13,791 cases that are known to be wrong was accepted by any checker**, and
 LLVTP's checker accepted nothing that Lean rejects, except for the 613 types below. The
-171 attacks are all rejected by LLVTP and `leanchecker`, under both revisions, or cannot be
-read. nanoda accepts five of them.
+185 attacks are all rejected by LLVTP, under both revisions, or cannot be read.
+`leanchecker` accepts three of them and nanoda six.
 
 ## Where they differ
 
@@ -72,10 +72,17 @@ Every difference belongs to one of these groups.
 - **No answer.** Programs with too much to compute, which take more than 10 seconds or more
   memory than allowed, and exports that make nanoda stop with an internal error.
 
-The five attacks that nanoda accepts are the proof of `False`, an empty type in an
-undeclared universe, a constructor with a level that is written differently, and `Quot.lift`
-with its universe parameters or its role exchanged. The last two change nothing, because
-nanoda goes by the names of these constants.
+The six attacks that nanoda accepts are the proof of `False`, an empty type in an
+undeclared universe, a constructor with a level that is written differently, `Quot.lift`
+with its universe parameters or its role exchanged, and a recursor that keeps the note
+`outParam` in its type. The last three change nothing, because nanoda goes by the names of
+the quotient constants and does not leave out such notes.
+
+The three that `leanchecker` accepts are blocks of types in which one type misstates the
+parameters or members of the block. Lean takes them from another type of the block, in some
+blocks the first and in others the second, and does not compare the rest. LLVTP's checker
+rejects these blocks, and so does the [audit](theory-abi.md#audit), before any checker is
+asked.
 
 ## A proof of `False` that nanoda accepts
 
@@ -127,6 +134,11 @@ wrong argument is found inside of a nested type.
 ## What this does not show
 
 - That no wrong proof is accepted. It is a search that found none for two of the checkers.
+- That a rule without an attack is enforced. The first comparison had missed two that LLVTP
+  0.1.0 did not follow: a quotient type needs the usual equality, and the type of an
+  inductive type must not use the reserved prefix `_nested`. It had also missed that the
+  audit did not compare the parameters within a block. A review of the code found all three,
+  and now there are attacks for them.
 - Mistakes that all three share. LLVTP's checker was written after the source of Lean's
   kernel, and the cases were made by who wrote it, Claude, an AI model. A rule that nobody
   thought of is not attacked, except by chance.

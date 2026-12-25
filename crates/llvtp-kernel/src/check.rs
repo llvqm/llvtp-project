@@ -91,7 +91,9 @@ pub type Backends<'a> = Vec<Box<dyn Backend + 'a>>;
 /// Audits modules and has every checker check all of them together.
 ///
 /// The modules are read, audited and prepared for the checkers one at a time.
-/// `backends` chooses the checkers when the first module is known.
+/// `backends` chooses the checkers when the first module is known. It is only
+/// asked if the manifest knows the release that the module claims to be from, so
+/// a file cannot choose which programs are started.
 pub fn check<'b, E: From<LoadError>>(
     manifest: &Manifest,
     limits: &Limits,
@@ -102,8 +104,13 @@ pub fn check<'b, E: From<LoadError>>(
     let mut library = Library::new();
     let first = modules.next_module(&mut library)?.ok_or(LoadError::Nothing)?;
     let meta = first.module.meta().clone();
-    let backends = backends(&meta)?;
-    let checkers = qualify_all(manifest, meta.theory_revision, &backends, options);
+    let known = manifest.knows(&meta);
+    let backends = if known { backends(&meta)? } else { Vec::new() };
+    let checkers = if known {
+        qualify_all(manifest, meta.theory_revision, &backends, options)
+    } else {
+        Err((Outcome::Refused, "the release is not known".into()))
+    };
 
     let mut auditor = Auditor::new(manifest, &options.audit);
     let reads = |form| backends.iter().any(|backend| backend.form() == form);

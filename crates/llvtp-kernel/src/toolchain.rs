@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use llvtp_ir::Meta;
+
 use crate::process;
 
 /// An installed Lean toolchain.
@@ -26,22 +28,56 @@ impl fmt::Display for ToolchainError {
 
 impl std::error::Error for ToolchainError {}
 
+/// Which toolchain provides the external checkers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice<'a> {
+    /// What the user asked for, a version or a directory.
+    Given(&'a str),
+    /// The release that modules are from. This is never a path, because it was
+    /// read from a file.
+    Release(&'a str),
+}
+
+impl<'a> Choice<'a> {
+    /// What the user asked for, or else the release that modules are from.
+    pub fn new(given: Option<&'a str>, meta: &'a Meta) -> Self {
+        given.map_or(Self::Release(&meta.producer_version), Self::Given)
+    }
+
+    pub fn find(self) -> Result<Toolchain, ToolchainError> {
+        match self {
+            Self::Given(spec) => Toolchain::find(spec),
+            Self::Release(version) => Toolchain::release(version),
+        }
+    }
+}
+
+/// Whether this can only be a version, never a way to another directory.
+fn is_version(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_digit())
+        && text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+}
+
 impl Toolchain {
     /// Finds a toolchain by version (`4.37.0` or `v4.37.0`, as installed by
-    /// elan) or by the path of its root directory.
+    /// elan) or by the path of its root directory. This runs a program from
+    /// there, so never pass on what a file says; see [`Toolchain::release`].
     pub fn find(spec: &str) -> Result<Self, ToolchainError> {
         let version = spec.strip_prefix('v').unwrap_or(spec);
-        let root = if version.starts_with(|c: char| c.is_ascii_digit()) && !spec.contains('/') {
-            let elan = std::env::var_os("ELAN_HOME")
-                .map(PathBuf::from)
-                .or_else(|| std::env::home_dir().map(|home| home.join(".elan")));
-            elan.unwrap_or_default()
-                .join("toolchains")
-                .join(format!("leanprover--lean4---v{version}"))
-        } else {
-            PathBuf::from(spec)
-        };
-        Self::at(&root)
+        if is_version(version) { Self::release(version) } else { Self::at(Path::new(spec)) }
+    }
+
+    /// Finds the toolchain of a release that elan has installed.
+    pub fn release(version: &str) -> Result<Self, ToolchainError> {
+        if !is_version(version) {
+            let message = "not a version".into();
+            return Err(ToolchainError { path: version.into(), message });
+        }
+        let elan = std::env::var_os("ELAN_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::home_dir().map(|home| home.join(".elan")));
+        let name = format!("leanprover--lean4---v{version}");
+        Self::at(&elan.unwrap_or_default().join("toolchains").join(name))
     }
 
     /// Asks the toolchain itself which release it is.

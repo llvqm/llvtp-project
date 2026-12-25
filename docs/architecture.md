@@ -57,7 +57,9 @@ type checker. They are not needed to build or use LLVTP.
 1. The modules are read one at a time, in order. This validates their structure,
    computes digests and links each to the ones before it.
 2. The [audit](theory-abi.md#audit) of each module looks for what checkers would
-   not notice. If it finds something, no checker is started.
+   not notice. If it finds something, no checker is started. The Lean release that a module
+   claims to be from is only looked for among the installed ones if the manifest knows it,
+   and never at a path: a file must not choose which programs are started.
 3. Each checker must be known and not revoked, and at least one must
    [implement](theory-abi.md#checkers) the modules' theory revision.
 4. External checkers get the modules in their input format, written **from the IR**.

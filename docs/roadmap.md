@@ -25,6 +25,22 @@ because the manifest only lists released versions. Check the module again.
   `False`](wrong-proofs.md#a-proof-of-false-that-nanoda-accepts).
 - A declaration with an unused universe parameter is written so that nanoda can read it.
 
+A review of 0.1.0 found mistakes, which are corrected:
+
+- **A file could choose which program is started.** If no toolchain was given, LLVTP took the
+  version in the file for one, and that could be a path. Now the manifest has to know the
+  release.
+- An axiom that was given twice, with and without a digest, could lose the digest.
+- The audit did not notice if the types of a block disagreed about their parameters.
+- LLVTP's own checker had [two gaps](theory-abi.md#checkers), and its limits for time and
+  memory did not count large numbers.
+- A failure could leave traces: in an environment without declarations, and in a
+  `ModuleBuilder`.
+- An export could be stored that was too large to be read again, and one with long lines
+  needed more memory than allowed.
+- Axioms with names such as `«with space»` or `a=b` could not be permitted for all checkers
+  or on the command line.
+
 The ABIs, digests and certificates are those of 0.1.0.
 
 ## Later

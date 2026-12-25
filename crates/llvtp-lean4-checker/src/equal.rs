@@ -173,8 +173,8 @@ impl Checker<'_> {
             if self.is_zero(*left) && self.is_zero(*right) {
                 return Ok(Some(true));
             }
-            if let Some(l) = self.predecessor(*left)
-                && let Some(r) = self.predecessor(*right)
+            if let Some(l) = self.predecessor(*left)?
+                && let Some(r) = self.predecessor(*right)?
             {
                 return self.compare(l, r).map(Some);
             }
@@ -202,19 +202,19 @@ impl Checker<'_> {
         }
     }
 
-    fn predecessor(&mut self, term: Term) -> Option<Term> {
-        match self.store.node(term) {
+    fn predecessor(&mut self, term: Term) -> Result<Option<Term>> {
+        Ok(match self.store.node(term) {
             Node::Nat(0) => None,
-            Node::Nat(_) | Node::BigNat(_) => {
-                let successor = self.nat_constructor(term)?;
-                self.predecessor(successor)
-            }
+            Node::Nat(_) | Node::BigNat(_) => match self.nat_constructor(term)? {
+                Some(successor) => return self.predecessor(successor),
+                None => None,
+            },
             Node::App(function, argument) => {
                 let succ = Node::Const(self.known.nat_succ, Levels::NONE);
                 (self.store.node(function) == succ).then_some(argument)
             }
             _ => None,
-        }
+        })
     }
 
     fn unfolding_hint(&self, term: Term) -> Option<(Name, Hint)> {
@@ -406,7 +406,7 @@ impl Checker<'_> {
         if self.store.node(function) != Node::Const(self.known.string_of_list, Levels::NONE) {
             return Ok(None);
         }
-        let Some(expanded) = self.string_constructor(literal) else { return Ok(None) };
+        let Some(expanded) = self.string_constructor(literal)? else { return Ok(None) };
         let expanded = self.normal(expanded)?;
         self.compare(expanded, other).map(Some)
     }

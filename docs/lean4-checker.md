@@ -43,11 +43,13 @@ Reaching a limit makes a check inconclusive. It is never a rejection.
 
 | | Limit |
 |---|---|
-| time | `--timeout` |
+| time | `--timeout`; one operation on large numbers is not interrupted and can take a few seconds |
 | nesting | 512 MiB of stack for each of up to 8 threads |
-| terms made for one declaration | 67 million |
+| terms made for one declaration | 67 million; a number with more than 64 bits counts as one term for every 64 bytes |
 | size of a computed number | 1 MiB; 128 MiB in Lean |
 | digits of a literal | 262,144 |
+
+There is no answer after the time is over, not even if one was found.
 
 The modules themselves count towards `--max-memory`, what is made while checking does
 not. The peak was 870 MB for `Init`, 1.1 GB for `Init`, `Std` and `Lean` together, and

@@ -92,6 +92,7 @@ impl Program {
             end: AtomicU32::new(u32::MAX),
         };
         let work = || {
+            control.look_at_clock()?;
             let meter = Meter::new(&control, options.stack);
             let store = Store::new(&self.env.base, meter, options.terms);
             let mut checker = Checker::new(&self.env, rules, store);
@@ -102,7 +103,6 @@ impl Program {
             for (place, term) in found.iter_mut().zip(terms) {
                 place.0 = checker.read(term, &mut params)?;
             }
-            checker.store.meter.look_at_clock()?;
             params.sort_unstable();
             params.dedup();
             let params: Arc<[Name]> = params.into();
@@ -118,7 +118,7 @@ impl Program {
                 Err(error) => limit(error.to_string()),
             }
         });
-        result.map_err(|stop| match *stop {
+        control.look_at_clock().and(result).map_err(|stop| match *stop {
             Stop::Rejected(reason) => Problem::Wrong(reason),
             Stop::Limit(reason) => Problem::Unfinished(reason),
             Stop::Cancelled => unreachable!("nobody cancels it"),

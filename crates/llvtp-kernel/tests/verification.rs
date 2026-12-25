@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use llvtp_kernel::{CheckOptions, EnvError, Environment, LoadOptions, Outcome, Toolchain};
+use llvtp_kernel::{CheckOptions, Choice, EnvError, Environment, LoadOptions, Outcome, Toolchain};
 use llvtp_theory::{AuditOptions, Manifest};
 use llvtp4lean::TempDir;
 
@@ -44,7 +44,7 @@ fn proofs_about_the_checker_are_correct() {
     let options = CheckOptions { audit, ..CheckOptions::default() };
     let backends = |_: &_| {
         let ids = ["leanchecker", "nanoda", "llvtp"];
-        Ok::<_, EnvError>(llvtp_kernel::backends(ids, version).unwrap())
+        Ok::<_, EnvError>(llvtp_kernel::backends(ids, Choice::Given(version)).unwrap())
     };
     let report = environment.check_with(backends, &options).unwrap();
     assert_eq!(report.outcome, Outcome::Accepted, "{:?}", report.diagnostics);

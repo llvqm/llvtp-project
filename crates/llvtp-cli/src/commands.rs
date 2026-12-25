@@ -4,9 +4,9 @@ use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Write};
 use std::time::Duration;
 
-use llvtp_ir::{ClosedTerm, Decl, Digest, IrError, Library, LinkedId, Meta, encode};
+use llvtp_ir::{ClosedTerm, Decl, Digest, IrError, Library, LinkedId, Meta, encode_within};
 use llvtp_kernel::{
-    BACKENDS, Backends, Certificate, CheckOptions, EnvError, Environment, Files, LoadError,
+    BACKENDS, Backends, Certificate, CheckOptions, Choice, EnvError, Environment, Files, LoadError,
     LoadOptions, Loaded, Modules, Outcome, Output, Report, TermError,
 };
 use llvtp_theory::{AuditOptions, Manifest, PermittedAxiom};
@@ -105,11 +105,13 @@ fn import(mut args: Args) -> Result<bool> {
     while files.next_module(&mut library)?.is_some() {}
     let (base_len, base_constants) = (library.len(), library.constant_count());
 
+    let limits = options.limits.clone();
     let mut out = Output::create(&output).map_err(|error| in_file(&output, error))?;
     let mut files = Files::new(&manifest, options, [&input]);
     let mut modules = 0;
     while let Some(Loaded { module, .. }) = files.next_module(&mut library)? {
-        out.write_all(&encode(&module)).map_err(|error| in_file(&output, error))?;
+        let bytes = encode_within(&module, &limits).map_err(|error| in_file(&output, error))?;
+        out.write_all(&bytes).map_err(|error| in_file(&output, error))?;
         modules += 1;
     }
     out.finish().map_err(|error| in_file(&output, error))?;
@@ -157,10 +159,16 @@ fn write_export<W: Write>(options: LoadOptions, inputs: &[String], out: W) -> Re
     emitter.finish().map_err(failed)
 }
 
+/// Reads `NAME`, `NAME=DIGEST` or `NAME=`. A name can contain `=` itself, so
+/// the last one counts.
 fn permitted_axiom(text: &str) -> Result<PermittedAxiom> {
     let (name, digest) = match text.rsplit_once('=') {
+        Some((name, "")) => (name, None),
         Some((name, digest)) => {
-            let digest = digest.parse().map_err(|error| Error::Usage(format!("{error}")))?;
+            let digest = digest.parse().map_err(|error| {
+                let hint = format!("write `{text}=` if this is the name of the axiom");
+                Error::Usage(format!("--axiom {text}: {error}; {hint}"))
+            })?;
             (name, Some(digest))
         }
         None => (text, None),
@@ -204,12 +212,7 @@ fn checks(args: &mut Args, manifest: &Manifest, default: &str) -> Result<Checks>
     let mut axioms: Vec<PermittedAxiom> =
         extra.iter().map(|text| permitted_axiom(text)).collect::<Result<_>>()?;
     if !no_defaults {
-        // An axiom given with a digest takes precedence over the default.
-        for name in &manifest.default_axioms {
-            if !axioms.iter().any(|axiom| axiom.name == *name) {
-                axioms.push(PermittedAxiom { name: name.clone(), digest: None });
-            }
-        }
+        axioms.extend(manifest.permitted_by_default());
     }
     options.audit = AuditOptions { axioms: Some(axioms), required };
     Ok(Checks { names, toolchain, options })
@@ -218,7 +221,7 @@ fn checks(args: &mut Args, manifest: &Manifest, default: &str) -> Result<Checks>
 impl Checks {
     /// Finds the checkers, by default in the toolchain of the first module.
     fn backends(&self, meta: &Meta) -> Result<Backends<'static>> {
-        let toolchain = self.toolchain.as_ref().unwrap_or(&meta.producer_version);
+        let toolchain = Choice::new(self.toolchain.as_deref(), meta);
         llvtp_kernel::backends(self.names.iter().map(String::as_str), toolchain).map_err(failed)
     }
 }

@@ -114,7 +114,7 @@ impl Checker<'_> {
     /// A field of a constructor application.
     pub fn field(&mut self, value: Term, structure: Name, index: u32) -> Result<Option<Term>> {
         let mut value = value;
-        if let Some(expanded) = self.string_constructor(value) {
+        if let Some(expanded) = self.string_constructor(value)? {
             value = self.normal(expanded)?;
         }
         let Some((name, _)) = self.store.head_const(value) else { return Ok(None) };
@@ -210,10 +210,10 @@ impl Checker<'_> {
         if !proof {
             major = self.normal(major)?;
         }
-        if let Some(expanded) = self.nat_constructor(major) {
+        if let Some(expanded) = self.nat_constructor(major)? {
             return Ok(expanded);
         }
-        if let Some(expanded) = self.string_constructor(major) {
+        if let Some(expanded) = self.string_constructor(major)? {
             return self.normal(expanded);
         }
         match inductive {
@@ -404,7 +404,9 @@ impl Checker<'_> {
             return limit("numbers are too large");
         }
         if let Some(operation) = operation {
-            return self.number(operation(&left, &right)).map(Some);
+            let result = operation(&left, &right);
+            self.store.charge(steps + left.limbs() + right.limbs())?;
+            return self.number(result).map(Some);
         }
         if name == known.nat_beq || name == known.nat_ble {
             let holds = if name == known.nat_beq { left == right } else { left <= right };
@@ -420,40 +422,50 @@ impl Checker<'_> {
             return self.number(left).map(Some);
         }
         // Lean refuses larger operands, too, rather than calling them wrong.
-        let Some(count) = right.small().filter(|&count| count <= u64::from(u32::MAX)) else {
-            return limit("numbers are too large");
-        };
-        let bits = if shift { left.bits() + count } else { left.bits().saturating_mul(count) };
-        if left > Nat::from(1) && bits > 64 * MAX_LIMBS as u64 {
-            return limit("numbers are too large");
+        let count = right.small().filter(|&count| count <= u64::from(u32::MAX));
+        let result = count.and_then(|count| {
+            if shift {
+                left.shl_within(count, MAX_LIMBS)
+            } else {
+                left.pow_within(count, MAX_LIMBS)
+            }
+        });
+        let Some(result) = result else { return limit("numbers are too large") };
+        if !shift {
+            // The last multiplication takes most of the time.
+            self.store.charge(result.limbs().saturating_mul(result.limbs()))?;
         }
-        let result = if shift { left.shl(count as usize) } else { left.pow(count) };
         self.number(result).map(Some)
     }
 
     fn number(&mut self, value: Nat) -> Result<Term> {
-        if value.limbs() > MAX_LIMBS {
+        let limbs = value.limbs();
+        if limbs > MAX_LIMBS {
             return limit("numbers are too large");
         }
-        Ok(self.store.nat(value))
+        let term = self.store.nat(value);
+        self.store.charge(limbs)?;
+        Ok(term)
     }
 
     /// Writes a literal with a constructor.
-    pub fn nat_constructor(&mut self, term: Term) -> Option<Term> {
+    pub fn nat_constructor(&mut self, term: Term) -> Result<Option<Term>> {
         let below = match self.store.node(term) {
-            Node::Nat(0) => return Some(self.store.constant(self.known.nat_zero, Levels::NONE)),
+            Node::Nat(0) => {
+                return Ok(Some(self.store.constant(self.known.nat_zero, Levels::NONE)));
+            }
             Node::Nat(value) => Nat::from(value - 1),
             Node::BigNat(id) => self.store.big_nat(id).sub(&Nat::from(1)),
-            _ => return None,
+            _ => return Ok(None),
         };
-        let below = self.store.nat(below);
+        let below = self.number(below)?;
         let succ = self.store.constant(self.known.nat_succ, Levels::NONE);
-        Some(self.store.app(succ, below))
+        Ok(Some(self.store.app(succ, below)))
     }
 
     /// Writes a literal as a list of characters.
-    pub fn string_constructor(&mut self, term: Term) -> Option<Term> {
-        let Node::Str(text) = self.store.node(term) else { return None };
+    pub fn string_constructor(&mut self, term: Term) -> Result<Option<Term>> {
+        let Node::Str(text) = self.store.node(term) else { return Ok(None) };
         let (text, known) = (self.store.text_str(text).clone(), self.known);
         let zero = self.store.levels([Level::ZERO].into());
         let char = self.store.constant(known.char, Levels::NONE);
@@ -463,11 +475,12 @@ impl Checker<'_> {
         let cons = self.store.app(cons, char);
         let mut list = self.store.app(nil, char);
         for char in text.chars().rev() {
+            self.store.step()?;
             let code = self.store.term(Node::Nat(u32::from(char).into()));
             let char = self.store.app(of_nat, code);
             list = self.store.apps(cons, &[char, list]);
         }
         let string = self.store.constant(known.string_of_list, Levels::NONE);
-        Some(self.store.app(string, list))
+        Ok(Some(self.store.app(string, list)))
     }
 }

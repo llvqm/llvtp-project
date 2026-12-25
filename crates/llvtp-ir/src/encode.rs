@@ -1,8 +1,9 @@
+use crate::decode::container_len;
 use crate::digest::sha256;
 use crate::layout::{self, Sink, len32};
 use crate::module::{Meta, Module};
 use crate::term::{ExprId, LevelId, NameId, StrId};
-use crate::{ABI_VERSION, IR_VERSION};
+use crate::{ABI_VERSION, IR_VERSION, IrError, Limits};
 
 /// The byte after the name catches transfers that change line endings, and the
 /// last one stops accidental printing of the binary data.
@@ -93,6 +94,14 @@ fn meta(out: &mut Bytes, meta: &Meta) {
 /// Writes a module as a container. Equal modules give equal bytes.
 pub fn encode(module: &Module) -> Vec<u8> {
     encode_with(module, &[])
+}
+
+/// Like [`encode`], but fails if a reader with these limits would refuse the
+/// container because of its size.
+pub fn encode_within(module: &Module, limits: &Limits) -> Result<Vec<u8>, IrError> {
+    let bytes = encode(module);
+    container_len(&bytes, limits)?;
+    Ok(bytes)
 }
 
 /// Like [`encode`], followed by optional sections in the order given.

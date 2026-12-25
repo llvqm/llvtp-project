@@ -30,6 +30,14 @@ pub struct Library {
     missing: usize,
 }
 
+/// A state of a [`Library`].
+#[derive(Debug, Clone)]
+pub struct Mark {
+    theory: Option<(String, u32)>,
+    len: usize,
+    missing: usize,
+}
+
 impl Library {
     pub fn new() -> Self {
         Self::default()
@@ -215,14 +223,18 @@ impl Library {
         Ok(out)
     }
 
-    /// Forgets all declarations from number `len` on, as if their modules had
-    /// not been linked.
-    pub fn truncate(&mut self, len: usize) {
-        self.decls.truncate(len);
-        self.constants.retain(|_, id| id.index() < len);
-        if len == 0 {
-            self.theory = None;
-        }
+    /// The present state, to return to with [`rollback`](Self::rollback).
+    pub fn mark(&self) -> Mark {
+        Mark { theory: self.theory.clone(), len: self.decls.len(), missing: self.missing }
+    }
+
+    /// Forgets all modules that were linked since. A module without declarations
+    /// counts as well, because it decides which theory the others must have.
+    pub fn rollback(&mut self, mark: Mark) {
+        self.decls.truncate(mark.len);
+        self.constants.retain(|_, id| id.index() < mark.len);
+        self.theory = mark.theory;
+        self.missing = mark.missing;
     }
 }
 

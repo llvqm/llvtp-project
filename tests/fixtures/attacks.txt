@@ -2,6 +2,7 @@ Attack.Anything: A
 Attack.Boxed.content: A
 Attack.Consumer.consume: A
 Attack.Not': A
+Attack.Index: A
 Attack.someNumber: A
 Attack.Member: A
 Attack.Sized.content: A
@@ -80,6 +81,7 @@ Attack.nested: R Attack.Nested: a nested type has a type of its block in a wrong
 Attack.noMember: A
 Attack.notFunction: R Attack.notFunction: something that is not a function has an argument
 Attack.notProposition: R Attack.notProposition: is a theorem, but its type is not a proposition
+Attack.noted: R Attack.noted: argument 1 of Attack.Noted.mk has a wrong type
 Attack.numberAsText: R Attack.numberAsText: does not have its type
 Attack.proofsAreEqual: A
 Attack.valuesAreEqual: R Attack.valuesAreEqual: does not have its type
@@ -169,6 +171,15 @@ block of propositions with content: R Attack.Here: Attack.Here.rec is not the re
 block in two universes: R Attack.Here: has types in different universes
 block with two kinds of parameters: R Attack.Left: has types with different parameters
 block with a constructor in the wrong place: R Attack.Here: Attack.There.a does not construct its type
+block with a universe parameter in one type: R Attack.Here: does not have the parts that belong to its types
+block with a universe parameter in the other type: R Attack.Here: does not have the parts that belong to its types
+block with a universe parameter in a constructor: R Attack.Here: does not have the parts that belong to its types
+block with a parameter in one type: R Attack.Here: does not have the parts that belong to its types
+block with a parameter in the other type: R Attack.Here: does not have the parts that belong to its types
+block with a type that hides the other: R Attack.Here: does not have the parts that belong to its types
+block with types in another order: R Attack.Here: does not have the parts that belong to its types
+block with a recursor that hides a type: R Attack.Here: Attack.There.rec is not the recursor that follows from the types
+block with constructors in another order: R Attack.Here: does not have the parts that belong to its types
 type in its own index: R Attack.Indexed: Attack.Indexed.mk does not construct its type
 parameter that is not there: R Attack.Two: mentions one of its types with other parameters or levels
 parameter of an empty type that is not there: R False: has a type or constructor with too few parameters
@@ -192,6 +203,8 @@ nested type with a local parameter: R Attack.Local: has a nested type whose para
 nested type with a wrong parameter: R Attack.Local: argument 2 of Attack.Sized has a wrong type
 nested recursor with another name: - line 172: `Attack.Rose` uses `Attack.Rose.rec_1`, which is not declared before it
 nested recursor that hides a field: R Attack.Rose: Attack.Rose.rec_1 is not the recursor that follows from the types
+type with a redefined note: R Attack.Noted: argument 1 of Attack.Noted.mk has a wrong type
+type with a redefined note in its recursor: R Attack.Noted: argument 1 of Attack.Noted.mk has a wrong type
 quotient of an ordinary type: R Quot.lift: needs Quot
 quotient with an ordinary constructor: R Quot.ind: needs Quot.mk
 computation with an ordinary constructor: R Attack.liftComputes: does not have its type
@@ -200,6 +213,8 @@ quotient with exchanged universes: R Quot.lift: does not have the required type
 quotient without a condition: R Quot.lift: does not have the required type
 quotient with exchanged constants: R Quot.lift: is not the quotient constant that it claims to be
 equality of everything: R Eq: does not have the parts that belong to its types
-quotient with another equality: R Quot.lift: needs the usual definition of Eq
+quotient with another equality: R Quot: needs the usual definition of Eq
 two declarations in one: - line 27: record with two payloads at line 1 column 126
 reserved name: R _nested.Rose: uses the reserved prefix _nested
+reserved name in a type: R _nested.OverIndex: uses the reserved prefix _nested
+only the type of quotients: R Quot: needs the usual definition of Eq

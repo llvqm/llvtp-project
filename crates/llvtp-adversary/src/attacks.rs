@@ -248,6 +248,38 @@ const EDITS: &[(&str, Edit)] = &[
     ("block with a constructor in the wrong place", |draft| {
         vec![retype(draft, "Attack.There.a", "Attack.Here.mk")]
     }),
+    ("block with a universe parameter in one type", |draft| {
+        vec![more_levels(draft, "Attack.Here")]
+    }),
+    ("block with a universe parameter in the other type", |draft| {
+        vec![more_levels(draft, "Attack.There")]
+    }),
+    ("block with a universe parameter in a constructor", |draft| {
+        vec![more_levels(draft, "Attack.There.a")]
+    }),
+    ("block with a parameter in one type", |draft| {
+        vec![edit(draft, "Attack.Here", |part| part["numParams"] = json!(1))]
+    }),
+    ("block with a parameter in the other type", |draft| {
+        vec![edit(draft, "Attack.There", |part| part["numParams"] = json!(1))]
+    }),
+    ("block with a type that hides the other", |draft| {
+        let one = json!([recorded(draft, "Attack.Here", "all")[0]]);
+        vec![edit(draft, "Attack.Here", |part| part["all"] = one)]
+    }),
+    ("block with types in another order", |draft| {
+        vec![edit(draft, "Attack.There", |part| part["all"].as_array_mut().unwrap().reverse())]
+    }),
+    ("block with a recursor that hides a type", |draft| {
+        let one = json!([recorded(draft, "Attack.Here", "all")[0]]);
+        vec![edit(draft, "Attack.There.rec", |part| part["all"] = one)]
+    }),
+    ("block with constructors in another order", |draft| {
+        for (path, index) in [("Attack.There.a", 1), ("Attack.There.b", 0)] {
+            edit(draft, path, |part| part["cidx"] = json!(index));
+        }
+        vec![at(draft, "Attack.There")]
+    }),
     ("type in its own index", |draft| {
         let [ty, anything] =
             ["Attack.Indexed", "Attack.Anything"].map(|path| id(&constant(draft, path)));
@@ -391,6 +423,24 @@ const EDITS: &[(&str, Edit)] = &[
     ("nested recursor that hides a field", |draft| {
         vec![edit(draft, "Attack.Rose.rec_1", |part| part["rules"][1]["nfields"] = json!(1))]
     }),
+    ("type with a redefined note", |draft| {
+        redefine_note(draft);
+        vec![at(draft, "Attack.noted")]
+    }),
+    ("type with a redefined note in its recursor", |draft| {
+        redefine_note(draft);
+        // `(h : outParam False) → …` instead of `(h : False) → …`.
+        let falsum = id(&constant(draft, "False"));
+        let note = draft.source.name("outParam").unwrap();
+        let note = draft.add(Expr::Const(note, [0].into()));
+        let noted = draft.add(Expr::App(note, falsum));
+        let rules = recorded(draft, "Attack.Noted.rec", "rules");
+        let [ty, rhs] = [&recorded(draft, "Attack.Noted.rec", "type"), &rules[0]["rhs"]]
+            .map(|term| json!(draft.replace(id(term), falsum, noted)));
+        vec![edit(draft, "Attack.Noted.rec", |part| {
+            (part["type"], part["rules"][0]["rhs"]) = (ty, rhs);
+        })]
+    }),
     ("quotient of an ordinary type", |draft| {
         vec![no_quotient(draft, "Quot"), at(draft, "Quot.lift")]
     }),
@@ -422,21 +472,11 @@ const EDITS: &[(&str, Edit)] = &[
         vec![eq, at(draft, "Quot")]
     }),
     ("quotient with another equality", |draft| {
-        let mut decl = draft.decl(at(draft, "Attack.Same")).clone();
         let names = ["", ".refl", ".rec"].map(|part| {
             let old = draft.source.name(&format!("Attack.Same{part}")).unwrap();
             (old, draft.source.name(&format!("Eq{part}")).unwrap())
         });
-        for root in roots(&decl) {
-            let mut term = id(decl.pointer(&root).unwrap());
-            for (old, new) in names {
-                term = rename(draft, term, old, new);
-            }
-            *decl.pointer_mut(&root).unwrap() = json!(term);
-        }
-        for (old, new) in names {
-            rename_fields(&mut decl["inductive"], old, new);
-        }
+        let decl = renamed(draft, "Attack.Same", &names);
         let eq = at(draft, "Eq");
         draft.change(eq, decl);
         vec![eq, at(draft, "Quot")]
@@ -457,7 +497,52 @@ const TEXTS: &[(&str, &str, TextEdit)] = &[
     ("reserved name", "Attack.Rose", |text| {
         text.replace(r#""str":"Attack""#, r#""str":"_nested""#)
     }),
+    ("reserved name in a type", "Attack.OverIndex", |text| {
+        text.replace(r#""str":"Attack""#, r#""str":"_nested""#)
+    }),
+    ("only the type of quotients", "Quot", |text| {
+        let kept = |line: &&str| {
+            !line.contains("inductive")
+                && (!line.contains("quot") || line.contains(r#""kind":"type""#))
+        };
+        text.lines().filter(kept).flat_map(|line| [line, "\n"]).collect()
+    }),
 ];
+
+/// Lets `outParam` give the unit type for everything. Checkers know it by name and
+/// leave it out of the types of recursors.
+fn redefine_note(draft: &mut Draft<'_>) {
+    let value = id(&recorded(draft, "outParam", "value"));
+    let value = in_lambdas(draft, value, |draft| {
+        let level = id(&recorded(draft, "outParam", "levelParams")[0]);
+        let level = draft.add_level(Level::Param(level));
+        let unit = draft.source.name("PUnit").unwrap();
+        draft.add(Expr::Const(unit, [level].into()))
+    });
+    edit(draft, "outParam", |part| part["value"] = json!(value));
+}
+
+/// Declares another universe parameter for one constant.
+fn more_levels(draft: &mut Draft<'_>, path: &str) -> usize {
+    let more = json!(draft.add_name("w"));
+    edit(draft, path, |part| part["levelParams"].as_array_mut().unwrap().push(more))
+}
+
+/// A declaration with other names for some constants.
+fn renamed(draft: &mut Draft<'_>, path: &str, names: &[(Id, Id)]) -> Value {
+    let mut decl = draft.decl(at(draft, path)).clone();
+    for root in roots(&decl) {
+        let mut term = id(decl.pointer(&root).unwrap());
+        for &(old, new) in names {
+            term = rename(draft, term, old, new);
+        }
+        *decl.pointer_mut(&root).unwrap() = json!(term);
+    }
+    for &(old, new) in names {
+        rename_fields(&mut decl, old, new);
+    }
+    decl
+}
 
 /// Makes an axiom of a constant of quotients, so that it has no special meaning.
 fn no_quotient(draft: &mut Draft<'_>, path: &str) -> usize {

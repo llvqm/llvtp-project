@@ -20,7 +20,8 @@ pub struct Options {
     /// Stack of each thread, in bytes. It is reserved, but memory is used only
     /// for what a check needs.
     pub stack: usize,
-    /// Terms that a thread may make for one declaration.
+    /// Terms that a thread may make for one declaration. A computed number with
+    /// more than 64 bits counts as one term for every 64 bytes.
     pub terms: usize,
 }
 
@@ -85,7 +86,9 @@ impl Program {
                 if at >= control.end.load(Ordering::Relaxed) as usize {
                     return problems;
                 }
-                if let Err(stop) = checker.check_declaration(at) {
+                let result = control.look_at_clock();
+                let result = result.and_then(|()| checker.check_declaration(at));
+                if let Err(stop) = control.look_at_clock().and(result) {
                     // What comes later need not be looked at, but something
                     // earlier could still be wrong.
                     if *stop != Stop::Cancelled {
@@ -145,7 +148,6 @@ impl Program {
 impl Checker<'_> {
     fn check_declaration(&mut self, at: usize) -> Result<()> {
         self.start(at as u32);
-        self.store.meter.look_at_clock()?;
         let env = self.env;
         let constants = |ids: &[u32]| -> Vec<&Constant> {
             ids.iter().map(|&at| &env.constants[at as usize]).collect()

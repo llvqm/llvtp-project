@@ -4,7 +4,7 @@ use std::io::{self, BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use llvtp_ir::{ClosedTerm, Library, Meta, encode};
+use llvtp_ir::{ClosedTerm, Library, Meta, encode_within};
 use llvtp_lean4_checker::Program;
 use llvtp_theory::Manifest;
 use llvtp4lean::{EmitError, Emitter, ImportError, TempDir};
@@ -158,13 +158,15 @@ impl Environment {
             Some(store) => store,
             None => Store::new()?,
         };
-        let (len, linked) = (store.len, self.library.len());
+        let (len, mark) = (store.len, self.library.mark());
+        let limits = &self.options.limits;
         let mut meta = self.meta.clone();
         let mut read = || -> Result<(), LoadError> {
             while let Some(Loaded { module, .. }) = modules.next_module(&mut self.library)? {
                 // An export with nothing new gives an empty module.
                 if meta.is_none() || !module.decls().is_empty() {
-                    store.append(&encode(&module))?;
+                    // What is stored has to be readable again.
+                    store.append(&encode_within(&module, limits)?)?;
                 }
                 meta.get_or_insert_with(|| module.meta().clone());
             }
@@ -175,7 +177,7 @@ impl Environment {
             Ok(()) => self.meta = meta,
             Err(_) => {
                 store.len = len;
-                self.library.truncate(linked);
+                self.library.rollback(mark);
             }
         }
         self.store = Some(store);

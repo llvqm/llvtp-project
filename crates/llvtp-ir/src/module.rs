@@ -263,6 +263,34 @@ pub(crate) fn display_name(tables: &Tables, id: NameId) -> String {
     if out.is_empty() { "[anonymous]".to_owned() } else { out }
 }
 
+/// A name as [`Module::display_name`] renders it, but without quotes, as some
+/// programs do. Different names can look the same this way.
+pub fn unquoted(name: &str) -> Option<String> {
+    let mut out = String::with_capacity(name.len());
+    let mut rest = name;
+    loop {
+        let tail = match rest.strip_prefix('«') {
+            Some(quoted) => {
+                let (component, tail) = quoted.split_once('»')?;
+                out.push_str(&unescape(component)?);
+                tail
+            }
+            None => {
+                let (component, tail) = rest.split_at(rest.find('.').unwrap_or(rest.len()));
+                out.push_str(component);
+                tail
+            }
+        };
+        if tail.is_empty() {
+            return Some(out);
+        }
+        rest = tail.strip_prefix('.')?;
+        if !out.is_empty() {
+            out.push('.');
+        }
+    }
+}
+
 fn unescape(component: &str) -> Option<String> {
     let mut out = String::with_capacity(component.len());
     let mut rest = component;

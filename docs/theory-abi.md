@@ -57,7 +57,8 @@ refuses a library if a module in it
 - uses node kinds the theory does not have,
 - contains unsafe or partial declarations,
 - states something about an inductive type that does not follow from its
-  constructors and recursor,
+  constructors and recursor, or has a block whose parts disagree about its types and
+  parameters,
 - declares a built-in constant that does not match its pin,
 - declares a permitted axiom with an unexpected statement, or
 - has a declaration that depends, through whatever modules, on an axiom that is not
@@ -76,6 +77,12 @@ functions on `Nat`, the types behind literals, `Eq`, the quotient constants and
 `Nat.add` is defined as, so a module that redefines it can prove a contradiction.
 A module need not declare a primitive, but if it does, the declaration must match.
 
+Checkers recognise four more names, `optParam`, `autoParam`, `outParam` and
+`semiOutParam`, and they are not pinned. These mark arguments and mean nothing else.
+A checker leaves them out of the type of a recursor that it makes, and then checks the
+result like any other term. If a module gives one of them another meaning, that check
+fails: the [attacks](wrong-proofs.md) try it.
+
 **Axioms** are the standard axioms. Without the pin, any statement could be
 smuggled in under the name `propext`.
 
@@ -90,6 +97,10 @@ Which axioms are acceptable is part of the question, not of the theory. A
 request can add axioms or replace the defaults, with or without a digest. An
 axiom that has neither a digest nor a pin is permitted by name alone, and
 reports say so.
+
+If a request names an axiom more than once, or names one of the defaults, the order makes
+no difference. The axiom must have every digest that is given for it, so two different
+ones permit nothing. The pin decides only if no digest is given.
 
 An axiom that is not permitted may be declared as long as nothing depends on it;
 Lean's `Init` declares `sorryAx`, for example. It is listed as unused in the
@@ -110,6 +121,10 @@ A **gap** is something that a checker accepts although the rules of the revision
 it. The manifest lists the known ones. Some do no harm, others let a false statement
 through. In both cases the checker is not enough alone, but its answer is still worth
 something next to a checker without gaps: it can only make the result stricter.
+
+Version 0.1.0 of LLVTP's own checker has two. It accepts a quotient type without the usual
+equality, and in the type of an inductive type it accepts names that begin with
+`_nested`, which Lean reserves. No false statement is known to follow from either.
 
 It is not a gap if a checker recognizes two equal terms or levels as equal where the
 reference implementation overlooks it. [LLVTP's own checker](lean4-checker.md#how-it-follows-lean)
@@ -151,7 +166,8 @@ The revision after a checker is the one whose rules it follows. The format is fr
 since ABI 1.0. It contains no date or host, so the same check gives the same
 certificate.
 Validating one repeats the audit with exactly the listed axioms and makes sure
-that no checker has been revoked since. It does not check proofs again.
+that it names a checker and that none has been revoked since. It does not check proofs
+again.
 
 **A certificate is a record, not evidence.** It is not signed, and anyone can
 write one. Use it to avoid repeating your own checks.

@@ -108,8 +108,15 @@ The digests of the anonymous name and of level zero cover only the prefix.
   revision (`u32`), the number of declarations (`u32`) and their closure digests
   in order. It does not cover who produced the module.
 
-Two constants with the same semantic closure digest have the same meaning, down
-to every definition they rest on. Use it to pin a statement.
+Two declarations with the same semantic closure digest have the same meaning, down
+to every definition they rest on. Use it to pin a statement, with two things in mind:
+
+- The digest belongs to the declaration. All constants of an inductive block share it:
+  it is the same for `Bool`, `Bool.true` and `Bool.false`. So a constant is identified
+  by its name together with the digest.
+- Literals are not dependencies, although a checker gives them a meaning through
+  constants such as `Nat.succ`, `String.ofList` or `List.cons`. The
+  [pins](theory-abi.md#pins) of the theory revision fix what those are.
 
 Exact digests depend on binder names, and those are not always the author's. See
 [what varies between exports](lean4-profile.md#what-varies-between-exports).

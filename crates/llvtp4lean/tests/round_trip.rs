@@ -234,6 +234,21 @@ fn blocks_are_repeated_as_a_whole() {
     }
 }
 
+/// Long lines need a lot of memory before there are many of them.
+#[test]
+fn memory_is_limited_with_long_lines() {
+    let meta = fixture("4.35.0").lines().next().unwrap().to_owned();
+    let line = |id: usize| format!(r#"{{"ie":{id},"strVal":"{id}{}"}}"#, "x".repeat(300_000));
+    let source = std::iter::once(meta)
+        .chain((0..100).map(line))
+        .fold(String::new(), |all, line| all + &line + "\n");
+    let limits = Limits { memory: 4 << 20, ..Limits::default() };
+    let error = read_into(&mut Library::new(), &source, usize::MAX, &limits).unwrap_err();
+    assert!(matches!(&error.kind, ImportErrorKind::Ir(IrError::Limit { what: "memory", .. })));
+    // Four megabytes are fourteen lines, and four lines pass between two looks.
+    assert!((8..=22).contains(&error.line), "{}", error.line);
+}
+
 /// An export whose terms do not fit into the memory that is allowed.
 #[test]
 fn memory_is_limited() {

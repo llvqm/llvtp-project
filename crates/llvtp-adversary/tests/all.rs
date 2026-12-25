@@ -17,12 +17,21 @@ use llvtp_theory::Manifest;
 
 /// The attacks that nanoda 0.4.31 does not notice. The second is a proof of `False`.
 /// `docs/wrong-proofs.md` explains them.
-const UNNOTICED: [&str; 5] = [
+const UNNOTICED: [&str; 6] = [
     "empty type in an undeclared universe",
     "proof that computes the wrong case",
     "constructor with an equal level",
     "quotient with exchanged constants",
     "quotient with exchanged universes",
+    "type with a redefined note in its recursor",
+];
+
+/// The attacks that `leanchecker` does not notice. They misstate something about one
+/// of several types, which it takes from another one. The audit refuses them.
+const UNNOTICED_BY_LEAN: [&str; 3] = [
+    "block with a parameter in the other type",
+    "block with a universe parameter in the other type",
+    "block with types in another order",
 ];
 
 fn source(name: &str) -> Source {
@@ -81,21 +90,25 @@ fn for_all(count: usize, work: impl Fn(usize) + Sync) {
 fn attacks_are_noticed(revision: u32) {
     let Some(others) = others(revision) else { return };
     let attacks = attacks(&source("attacks-4.37.0.ndjson"));
-    let unnoticed = Mutex::new(Vec::new());
+    let unnoticed = Mutex::new([Vec::new(), Vec::new()]);
     for_all(attacks.len(), |number| {
         let attack = &attacks[number];
         let Some([own, lean, nanoda]) = ask(&others, &attack.export, revision) else { return };
-        assert_eq!(own.letter(), lean.letter(), "{}: {own:?} {lean:?}", attack.name);
-        if own.letter() != nanoda.letter() {
-            assert_eq!(nanoda, Answer::Accepted, "{}", attack.name);
-            unnoticed.lock().unwrap().push(attack.name.clone());
+        for (at, answer) in [lean, nanoda].into_iter().enumerate() {
+            if own == Answer::Accepted {
+                assert_eq!(answer, own, "{}", attack.name);
+            } else if answer == Answer::Accepted {
+                unnoticed.lock().unwrap()[at].push(attack.name.clone());
+            }
         }
     });
-    let mut unnoticed = unnoticed.into_inner().unwrap();
-    unnoticed.sort_unstable();
-    let mut expected = UNNOTICED.map(str::to_owned);
-    expected.sort_unstable();
-    assert_eq!(unnoticed, expected);
+    let expected = [&UNNOTICED_BY_LEAN[..], &UNNOTICED];
+    for (mut unnoticed, expected) in unnoticed.into_inner().unwrap().into_iter().zip(expected) {
+        unnoticed.sort_unstable();
+        let mut expected = expected.to_vec();
+        expected.sort_unstable();
+        assert_eq!(unnoticed, expected);
+    }
 }
 
 #[test]

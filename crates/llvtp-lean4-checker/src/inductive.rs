@@ -242,9 +242,17 @@ impl Checker<'_> {
 
     /// Wherever a constructor mentions a type of the block, it must be applied
     /// to the parameters and levels of the block. Later steps look at types in
-    /// normal form only, where a wrong occurrence may have disappeared.
+    /// normal form only, where a wrong occurrence may have disappeared. Neither
+    /// the types nor their constructors may use a reserved name.
     fn check_occurrences(&mut self, block: &Block) -> Result<()> {
         let levels = self.store.params(&block.level_params);
+        // The types cannot mention each other, because they are not declared yet.
+        // That is found later, so only the names are of interest here.
+        let empty = Block { types: Vec::new(), ..block.clone() };
+        let mut visited = Memo::default();
+        for ty in &block.types {
+            self.check_occurrences_in(ty.ty, 0, &empty, levels, &mut visited)?;
+        }
         let mut visited = Memo::default();
         for ty in &block.types {
             for &(_, ty) in &ty.ctors {

@@ -345,6 +345,11 @@ structure Sized (α : Type) (size : Nat) : Type where
 inductive Shifted (α : Type) | last | next (rest : Shifted α)
 theorem useOfUnit : True := (fun _ : PUnit.{1} => True.intro) PUnit.unit.{1}
 inductive Local | mk (size : Nat) (content : Sized Local someNumber)
+def Index : Type := Nat
+inductive OverIndex : Index → Type
+-- This would be right if `outParam` had another meaning and checkers relied on the usual one.
+inductive Noted | mk (h : outParam False)
+attack noted : False := @Noted.rec (fun _ => False) (fun h => h) (Noted.mk (lie% PUnit.unit.{0}))
 theorem first : True := True.intro
 theorem second : True := True.intro
 axiom absurd' : False
