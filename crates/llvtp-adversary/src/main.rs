@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, HashMap};
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::process::ExitCode;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -35,17 +36,22 @@ leanchecker and nanoda say about them, and lists the differences.
 Exit status: 0 no unexpected difference, 1 unexpected differences, 2 usage error.
 ";
 
+/// The revisions that LLVTP's checker knows. It has no answer for others.
+const REVISIONS: [u32; 2] = [1, 3];
+
+/// A comparison that asks nobody or makes no case would find no difference, which
+/// must not look like a success. So the types exclude it, and so does `parse`.
 struct Args {
     exports: Vec<String>,
     kinds: Vec<Kind>,
-    count: u64,
+    count: NonZeroU64,
     seed: u64,
     revision: u32,
     lean: Option<String>,
     nanoda: String,
     alone: bool,
     all: bool,
-    jobs: usize,
+    jobs: NonZeroUsize,
     save: Option<String>,
     case: Option<u64>,
 }
@@ -54,14 +60,14 @@ fn parse() -> Option<Args> {
     let mut args = Args {
         exports: vec![],
         kinds: vec![],
-        count: 1000,
+        count: NonZeroU64::new(1000)?,
         seed: 1,
         revision: 3,
         lean: None,
         nanoda: "4.37.0".into(),
         alone: false,
         all: false,
-        jobs: 8,
+        jobs: NonZeroUsize::new(8)?,
         save: None,
         case: None,
     };
@@ -89,7 +95,8 @@ fn parse() -> Option<Args> {
     if args.kinds.is_empty() {
         args.kinds = KINDS.map(|(kind, _)| kind).to_vec();
     }
-    (!args.exports.is_empty()).then_some(args)
+    let possible = !args.exports.is_empty() && REVISIONS.contains(&args.revision);
+    possible.then_some(args)
 }
 
 /// The reason without names and numbers.
@@ -149,7 +156,7 @@ fn main() -> ExitCode {
 
     let work = || loop {
         let number = next.fetch_add(1, Ordering::Relaxed);
-        if number >= args.count {
+        if number >= args.count.get() {
             break;
         }
         let (kind, case) = make(number);
@@ -191,7 +198,7 @@ fn main() -> ExitCode {
         }
     };
     std::thread::scope(|scope| {
-        for _ in 0..args.jobs {
+        for _ in 0..args.jobs.get() {
             let builder = std::thread::Builder::new().stack_size(STACK);
             builder.spawn_scoped(scope, work).unwrap();
         }

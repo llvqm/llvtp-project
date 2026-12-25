@@ -105,3 +105,27 @@ fn answers_are_those_that_were_compared() {
     }
     compare("wrong-proofs.txt", &found);
 }
+
+/// The program must not report success if it did not compare anything.
+#[test]
+fn comparisons_without_cases_are_refused() {
+    let run = |arguments: &[&str]| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_llvtp-adversary"))
+            .arg(fixtures().join("rules-4.37.0.ndjson"))
+            .args(["--alone", "--kind", "universes"])
+            .args(arguments)
+            .output()
+            .unwrap();
+        (output.status.code(), String::from_utf8(output.stdout).unwrap())
+    };
+    for revision in ["1", "3"] {
+        let (code, found) = run(&["--count", "5", "--jobs", "1", "--revision", revision]);
+        assert_eq!(code, Some(0));
+        assert!(found.contains("\n5 cases, 0 unexpected differences"), "{found}");
+        // It has an answer for all of them.
+        assert!(!found.contains("???"), "{found}");
+    }
+    for wrong in [["--jobs", "0"], ["--count", "0"], ["--revision", "0"], ["--revision", "2"]] {
+        assert_eq!(run(&wrong), (Some(2), String::new()), "{wrong:?}");
+    }
+}
