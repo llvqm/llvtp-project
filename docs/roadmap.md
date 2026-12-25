@@ -5,12 +5,13 @@
 | 0.1 | Specification of the three ABIs, IR and container, Lean 4 adapter, checking with existing kernels, draft C interface |
 | 0.2 | `Std` and `Lean` as well as `Init`; modules that import other modules; streaming and a memory limit |
 | 0.3 | Audit of kernel changes between Lean releases, compatibility tests between them |
-| **0.4** | A type checker for the Lean 4 profile in Rust; questions about single terms; ABI 1.0 |
-| 0.5 | Mathlib; work on a formal verification of the checker |
+| 0.4 | A type checker for the Lean 4 profile in Rust; questions about single terms; ABI 1.0 |
+| **0.5** | Mathlib; first proofs about the checker |
 | 0.6 | QDTS, with a logical framework as a second profile |
 | 1.0 | Long-term compatibility |
 
-Mathlib and the formal verification are research projects of their own.
+The [formal verification](verification.md) covers universe levels, substitution and big
+numbers so far. The rest of the checker is a research project of its own.
 
 ## Open questions
 
@@ -18,6 +19,11 @@ Mathlib and the formal verification are research projects of their own.
   whether releases share a revision.
 - Who reviews [LLVTP's own checker](lean4-checker.md)? Should it become the default
   after that?
+- What should be verified next? Reduction and definitional equality are where mistakes
+  are most likely, but a specification of them would have to be a formal account of
+  Lean's type theory, on which others work.
+- The models follow the Rust code by hand. Would a translation by a tool be worth
+  depending on that tool?
 - nanoda does not follow the rules of Lean 4.37.0. Only Lean's own kernel and LLVTP's
   checker, which was written after it, implement revision 3.
 - The IR follows Lean. Are extension nodes enough for Rocq's `fix`, `match` and

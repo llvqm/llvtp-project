@@ -323,6 +323,7 @@ fn multiply(left: &[u64], right: &[u64]) -> Vec<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vectors::{Words, each};
 
     /// Numbers of many sizes, with long runs of zeros and ones in them, which
     /// is where carries and quotient estimates go wrong.
@@ -425,5 +426,50 @@ mod tests {
         assert_eq!(Nat::default().pow(0), Nat::from(1));
         assert_eq!(Nat::from(10).pow(40).to_decimal(), format!("1{}", "0".repeat(40)));
         assert_eq!((Nat::from(8).bits(), Nat::default().bits()), (4, 0));
+    }
+
+    fn read(words: &mut Words<'_>) -> Nat {
+        let digits = words.next().expect("a number");
+        assert!(digits.is_ascii());
+        let limbs = digits.as_bytes().rchunks(16).map(|limb| {
+            u64::from_str_radix(std::str::from_utf8(limb).unwrap(), 16).expect("digits")
+        });
+        Nat::normal(limbs.collect())
+    }
+
+    #[test]
+    fn arithmetic_agrees_with_the_verified_model() {
+        each("numbers.txt", |function, question, answer| {
+            if function == "decimal" {
+                assert_eq!(Nat::from_decimal(question.next().unwrap()), read(answer));
+                return;
+            }
+            let left = read(question);
+            if let "shl" | "shr" | "pow" = function {
+                let count: usize = question.next().unwrap().parse().unwrap();
+                let found = match function {
+                    "shl" => left.shl(count),
+                    "shr" => left.shr(count),
+                    _ => left.pow(count as u64),
+                };
+                assert_eq!(found, read(answer), "{function} {left:x?} {count}");
+                return;
+            }
+            let right = read(question);
+            let found = match function {
+                "add" => left.add(&right),
+                "sub" => left.sub(&right),
+                "mul" => left.mul(&right),
+                "div" => left.div_rem(&right).0,
+                "rem" => left.div_rem(&right).1,
+                "gcd" => left.gcd(&right),
+                "and" => left.bitwise(&right, |a, b| a & b),
+                "or" => left.bitwise(&right, |a, b| a | b),
+                "xor" => left.bitwise(&right, |a, b| a ^ b),
+                "cmp" => Nat::from((left.cmp(&right) as i8 + 1) as u64),
+                _ => panic!("unknown function {function}"),
+            };
+            assert_eq!(found, read(answer), "{function} {left:x?} {right:x?}");
+        });
     }
 }

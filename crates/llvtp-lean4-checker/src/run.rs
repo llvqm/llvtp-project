@@ -27,7 +27,7 @@ pub struct Options {
 impl Options {
     pub fn new(revision: u32) -> Self {
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
-        Self { revision, threads: threads.min(8), timeout: None, stack: 1 << 29, terms: 1 << 24 }
+        Self { revision, threads: threads.min(8), timeout: None, stack: 1 << 29, terms: 1 << 26 }
     }
 }
 
@@ -145,6 +145,7 @@ impl Program {
 impl Checker<'_> {
     fn check_declaration(&mut self, at: usize) -> Result<()> {
         self.start(at as u32);
+        self.store.meter.look_at_clock()?;
         let env = self.env;
         let constants = |ids: &[u32]| -> Vec<&Constant> {
             ids.iter().map(|&at| &env.constants[at as usize]).collect()

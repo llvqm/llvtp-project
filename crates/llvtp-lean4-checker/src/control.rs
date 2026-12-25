@@ -79,6 +79,12 @@ impl<'a> Meter<'a> {
         if self.current >= self.control.end.load(Ordering::Relaxed) {
             return Err(Box::new(Stop::Cancelled));
         }
+        self.look_at_clock()
+    }
+
+    /// To be called for every declaration and question, because many small ones
+    /// can be checked before [`Meter::step`] looks.
+    pub fn look_at_clock(&self) -> Result<()> {
         if self.control.deadline.is_some_and(|deadline| Instant::now() > deadline) {
             return limit("out of time");
         }

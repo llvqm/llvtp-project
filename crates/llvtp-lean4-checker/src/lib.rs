@@ -21,6 +21,8 @@ mod reduce;
 mod run;
 mod store;
 mod substitute;
+#[cfg(test)]
+mod vectors;
 
 pub use ask::Problem;
 pub use load::{Loader, TooLarge};

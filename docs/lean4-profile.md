@@ -53,6 +53,21 @@ llvtp import Std.ndjson --base Init.llvtp -o Std.llvtp
 llvtp check Init.llvtp Std.llvtp
 ```
 
+### Projects with packages
+
+The exporter finds the compiled modules of a Lake project and of its packages with
+`LEAN_PATH`. An export need not be stored. This is how to import Mathlib, in the
+directory of a project that uses it and has been built:
+
+```bash
+set -o pipefail
+LEAN_PATH=$(lake env printenv LEAN_PATH) \
+    path/to/llvtp/scripts/lean_export.sh 4.35.0 /dev/stdout Mathlib |
+    llvtp import - --base Init.llvtp --base Std.llvtp --base Lean.llvtp -o Mathlib.llvtp
+```
+
+Without `pipefail` an exporter that stops early goes unnoticed.
+
 ### What varies between exports
 
 The same Lean release does not write the same declaration the same way in every
@@ -136,9 +151,26 @@ resident size.
 | `Init` | 346 MB | 57,919 | 97 MB | 5 s | 650 MB |
 | `Std` | 562 MB | 42,607 | 66 MB | 7 s | 720 MB |
 | `Lean` | 742 MB | 63,495 | 46 MB | 9 s | 730 MB |
+| `Mathlib` | 6.3 GB | 560,325 | 1.8 GB | 102 s | 1.0 GB |
 
-Checking all 171,710 constants takes 96 s with `leanchecker` 4.35.0, 28 s with
-`nanoda` 0.4.31 with 5 threads, and 10 s with `llvtp` with 8 threads.
+`Mathlib` is commit `56a005855ea1` for Lean 4.35.0 with the eight packages it uses.
+Lean's exporter needs 5 minutes and more than 10 GB of memory for it.
+
+Checking without and with Mathlib:
+
+| | Constants | `leanchecker` 4.35.0 | `nanoda` 0.4.31 | `llvtp` |
+|---|---|---|---|---|
+| `Init`, `Std`, `Lean` | 171,710 | 96 s | 28 s with 5 threads | 10 s with 8 threads |
+| and `Mathlib` | 742,270 | 23 min, 9.0 GB | 173 s with 6 threads, 7.2 GB | 170 s with 8 threads, 6.7 GB |
+
+All three accept all constants. Of the axioms only `propext`, `Classical.choice` and
+`Quot.sound` are used. Other programs were running during the measurements with Mathlib,
+and the time of `llvtp` varied between 2 and 5 minutes. The external checkers were
+started by hand on what `llvtp export` wrote.
+
+`llvtp check` needs `--max-memory 6G` for these modules. With the external checkers it
+also needs space for a temporary file of 6.3 GB, and `leanchecker` a longer
+`--timeout` than the default of 10 minutes.
 
 ## Memory
 

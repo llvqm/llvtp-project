@@ -48,6 +48,9 @@ Terms and declarations that only one theory has, such as Rocq's `fix` and
 | `llvtp-capi` | C interface; the only crate with `unsafe` code |
 | `llvtp-cli` | the `llvtp` program |
 
+[verification](../verification) has [proofs in Lean](verification.md) about parts of the
+type checker. They are not needed to build or use LLVTP.
+
 ## Checking
 
 1. The modules are read one at a time, in order. This validates their structure,

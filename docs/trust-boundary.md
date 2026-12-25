@@ -60,4 +60,6 @@ a module and check that.
 
 A [certificate](theory-abi.md#certificates) adds trust in whoever wrote it.
 
-No part of LLVTP has been formally verified.
+Models of three parts of LLVTP's own checker are [proved to be right](verification.md).
+That the code agrees with them is tested and not proved. Nothing else in LLVTP has been
+formally verified.

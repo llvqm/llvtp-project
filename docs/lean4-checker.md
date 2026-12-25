@@ -39,12 +39,18 @@ Reaching a limit makes a check inconclusive. It is never a rejection.
 |---|---|
 | time | `--timeout` |
 | nesting | 512 MiB of stack for each of up to 8 threads |
-| terms made for one declaration | 16.8 million |
+| terms made for one declaration | 67 million |
 | size of a computed number | 1 MiB; 128 MiB in Lean |
 | digits of a literal | 262,144 |
 
 The modules themselves count towards `--max-memory`, what is made while checking does
-not. The peak was 870 MB for `Init` and 1.1 GB for `Init`, `Std` and `Lean` together.
+not. The peak was 870 MB for `Init`, 1.1 GB for `Init`, `Std` and `Lean` together, and
+6.7 GB with Mathlib.
+
+Most declarations need far fewer terms. In these libraries 64 need more than two million
+and two more than 17 million: `CategoryTheory.instIsIsoIndCoimageImageComparison` takes
+31 million, and `AlgebraicGeometry.Proj.awayι_comp_map` 24 million. A declaration near
+the limit needs several gigabytes by itself.
 
 ## Questions about single terms
 
@@ -81,8 +87,8 @@ of Lean's kernel does not find them equal.
 
 ## How it was tested
 
-- `Init` of Lean 4.35.0, 4.36.0 and 4.37.0, and `Std` and `Lean` of 4.35.0: all
-  294,143 constants are accepted.
+- `Init` of Lean 4.35.0, 4.36.0 and 4.37.0, and `Std`, `Lean` and
+  [Mathlib](lean4-profile.md#size) for 4.35.0: all 864,703 constants are accepted.
 - [rules.lean](../tests/fixtures/rules.lean) has a small example for each rule, which
   Lean compiled. The [witnesses](lean4-audit.md#witnesses) are judged as by the
   `leanchecker` of the revision.
@@ -92,6 +98,10 @@ of Lean's kernel does not find them equal.
 - About 5,400 random inductive types, compared with Lean's kernel: the same verdicts,
   the same recursors, and the same reasons for rejection.
 
-The two random comparisons were made once, by hand, and are not part of the tests in
-this repository. The checker was written by Claude, an AI model. Nobody has reviewed it
-yet, and nothing about it is proved.
+- Universe levels, substitution and arithmetic are compared with models that are
+  [proved to be right](verification.md).
+
+The whole libraries were checked and the two random comparisons made once, by hand.
+They are not part of the tests in this repository. The checker was written by Claude,
+an AI model. Nobody has reviewed it yet, and most of it is
+[not verified](verification.md#what-is-not-modelled).

@@ -9,7 +9,8 @@ It stores Lean 4 exports in canonical, content-addressed modules and checks them
 its own type checker, with existing Lean kernels, or with all of them. The
 [checker](docs/lean4-checker.md) is written in Rust and needs no Lean installation. It
 checks Lean's `Init`, `Std` and `Lean` libraries together in 10 seconds on a 10-core
-Mac.
+Mac, and all of [Mathlib](docs/lean4-profile.md#size) in 3 minutes. Models of some of
+its parts are [proved to be right](docs/verification.md).
 
 Since version 0.4 the container format, the theory revisions and the C interface are
 frozen as **ABI 1.0**. It is tested with Lean 4.35.0, 4.36.0 and 4.37.0.
@@ -77,6 +78,7 @@ and proves both `1 + 1 = 2` and `1 + 1 = 1`, and every checker accepts it. LLVTP
 - [Lean 4 profile](docs/lean4-profile.md): how Lean exports are read and checked
 - [LLVTP's own checker](docs/lean4-checker.md): how it follows Lean, and questions about terms
 - [Kernel audit](docs/lean4-audit.md): how the kernels of Lean 4.35.0 to 4.37.1 differ
+- [Formal verification](docs/verification.md): what is proved about the checker, and what is not
 - [Trust boundary](docs/trust-boundary.md): what an accepted module rests on
 - [Roadmap](docs/roadmap.md)
 

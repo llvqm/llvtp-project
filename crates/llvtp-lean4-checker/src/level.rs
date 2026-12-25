@@ -306,6 +306,7 @@ mod tests {
     use super::*;
     use crate::control::{Control, Meter};
     use crate::store::BaseBuilder;
+    use crate::vectors::{Words, each, number};
 
     /// The value of a level when its parameters have the given values.
     fn value(store: &Store<'_>, level: Level, params: &[(Name, u32)]) -> u32 {
@@ -381,5 +382,67 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn read(store: &mut Store<'_>, params: &[Name], words: &mut Words<'_>) -> Level {
+        let word = words.next().expect("a level");
+        let mut part = || read(store, params, words);
+        let node = match word {
+            "0" => LevelNode::Zero,
+            "S" => LevelNode::Succ(part()),
+            "M" => LevelNode::Max(part(), part()),
+            "I" => LevelNode::IMax(part(), part()),
+            param => LevelNode::Param(params[number(param)]),
+        };
+        store.level(node)
+    }
+
+    #[test]
+    fn answers_agree_with_the_verified_model() {
+        let mut base = BaseBuilder::new();
+        let params = ["p0", "p1", "p2"].map(|name| base.path(name));
+        assert!(params.is_sorted());
+        let base = base.finish();
+        let control = Control { deadline: None, end: AtomicU32::new(u32::MAX) };
+        let mut store = Store::new(&base, Meter::new(&control, 1 << 20), 1 << 20);
+        each("levels.txt", |function, question, answer| {
+            let store = &mut store;
+            let left = read(store, &params, question);
+            let mut right = || read(store, &params, question);
+            let found = match function {
+                "max" => {
+                    let right = right();
+                    Ok(store.max(left, right))
+                }
+                "imax" => {
+                    let right = right();
+                    store.imax(left, right)
+                }
+                "normal" => store.normal(left),
+                "with" => {
+                    let by = [right(), right()];
+                    store.level_with(left, &params[..2], &by)
+                }
+                _ => {
+                    let found = match function {
+                        "never-zero" => store.is_never_zero(left),
+                        "always-zero" => store.is_always_zero(left),
+                        "same" => {
+                            let right = right();
+                            store.same_level(left, right)
+                        }
+                        "at-least" => {
+                            let right = right();
+                            store.is_at_least(left, right)
+                        }
+                        _ => panic!("unknown function {function}"),
+                    };
+                    let expected = answer.next().unwrap() == "1";
+                    assert_eq!(found.unwrap(), expected, "{function} {left:?}");
+                    return;
+                }
+            };
+            assert_eq!(found.unwrap(), read(store, &params, answer), "{function} {left:?}");
+        });
     }
 }

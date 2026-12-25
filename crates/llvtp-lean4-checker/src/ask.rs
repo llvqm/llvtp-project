@@ -102,6 +102,7 @@ impl Program {
             for (place, term) in found.iter_mut().zip(terms) {
                 place.0 = checker.read(term, &mut params)?;
             }
+            checker.store.meter.look_at_clock()?;
             params.sort_unstable();
             params.dedup();
             let params: Arc<[Name]> = params.into();

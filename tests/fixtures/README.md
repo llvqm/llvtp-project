@@ -21,3 +21,7 @@ The `witness-*` files show where the revisions of the theory differ. Each has on
 theorem from `witnesses.lean` that kernels judge differently, except for
 `acc-intro`, which all accept. They are exports by Lean 4.36.0 (`acc-*`) and
 4.37.0 (`*-eta`), written by `scripts/gen_fixtures.sh` as well.
+
+`verified/*.txt` are questions about universe levels, substitution and big numbers with
+the answers of [verified models](../../docs/verification.md). `scripts/verify.sh` writes
+them.

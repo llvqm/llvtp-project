@@ -151,3 +151,60 @@ impl Store<'_> {
         Ok(self.term(new))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicU32;
+
+    use super::*;
+    use crate::control::{Control, Meter};
+    use crate::store::{BaseBuilder, Levels};
+    use crate::vectors::{Words, each, number};
+
+    fn read(store: &mut Store<'_>, names: &[Name], words: &mut Words<'_>) -> Term {
+        let word = words.next().expect("a term");
+        let mut part = || read(store, names, words);
+        let node = match &word[..1] {
+            "b" => Node::Bound(number(word) as u32),
+            "f" => Node::Free(number(word) as u32),
+            "c" => Node::Const(names[number(word)], Levels::NONE),
+            "A" => Node::App(part(), part()),
+            "L" => Node::Lam(part(), part()),
+            "P" => Node::Pi(part(), part()),
+            "T" => Node::Let(part(), part(), part()),
+            "J" => Node::Proj(names[0], number(word) as u32, part()),
+            _ => panic!("unknown term {word}"),
+        };
+        store.term(node)
+    }
+
+    #[test]
+    fn substitution_agrees_with_the_verified_model() {
+        let mut base = BaseBuilder::new();
+        let names = ["c0", "c1", "c2", "c3"].map(|name| base.path(name));
+        let base = base.finish();
+        let control = Control { deadline: None, end: AtomicU32::new(u32::MAX) };
+        let mut store = Store::new(&base, Meter::new(&control, 1 << 20), 1 << 20);
+        // So that the numbers of the variables are in the order of the terms.
+        let variables: Vec<Term> = (0..4).map(|at| store.term(Node::Free(at))).collect();
+        assert!(variables.is_sorted());
+        each("terms.txt", |function, question, answer| {
+            let store = &mut store;
+            if function == "loose" {
+                let term = read(store, &names, question);
+                let expected: u32 = answer.next().unwrap().parse().unwrap();
+                assert_eq!(store.loose(term), expected, "{term:?}");
+                return;
+            }
+            let count: usize = question.next().unwrap().parse().unwrap();
+            let list: Vec<Term> = (0..count).map(|_| read(store, &names, question)).collect();
+            let term = read(store, &names, question);
+            let found = match function {
+                "open" => store.open(term, &list),
+                "close" => store.close(term, &list),
+                _ => panic!("unknown function {function}"),
+            };
+            assert_eq!(found.unwrap(), read(store, &names, answer), "{function} {term:?}");
+        });
+    }
+}

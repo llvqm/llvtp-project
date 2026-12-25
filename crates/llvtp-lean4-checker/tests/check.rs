@@ -78,7 +78,9 @@ fn limits_give_no_answer() {
     assert_eq!(declaration, None);
     assert!(reason.contains("revision 2"), "{reason}");
     for options in [
-        Options { terms: 3, ..usual.clone() },
+        // This limit is only looked at after some number of steps, which a
+        // thread may not reach if there are several.
+        Options { terms: 3, threads: 1, ..usual.clone() },
         Options { timeout: Some(std::time::Duration::ZERO), ..usual.clone() },
     ] {
         assert!(unfinished(&options).0.is_some());
