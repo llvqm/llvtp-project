@@ -56,6 +56,10 @@ Options of `check` and `term`:
   --timeout SECONDS                  Time limit for each checker (default 600)
   --certificate FILE                 Write a certificate if accepted (`check`)
 
+Options of `certificate`:
+  --allow-other-revision             Accept even if no checker that it names
+                                     would have been enough for `check`
+
 With `--theory rocq-draft`, an EXPORT to import is what scripts/rocq_export.sh
 writes, and `export` writes Rocq source. The only checker is rocq. It needs
 `--toolchain DIR`, the directory that Rocq 9.3.0 was installed into, and the

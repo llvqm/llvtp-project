@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use llvtp_ir::{ClosedTerm, Decl, Digest, IrError, Library, LinkedId, Meta, encode_within};
 use llvtp_kernel::{
-    Backends, Certificate, CheckOptions, Choice, EnvError, Environment, Files, LoadError,
-    LoadOptions, Loaded, Modules, Outcome, Output, Report, TermError, source_emitter,
+    Backends, CertError, Certificate, CheckOptions, Choice, EnvError, Environment, Files,
+    LoadError, LoadOptions, Loaded, Modules, Outcome, Output, Report, TermError, source_emitter,
 };
 use llvtp_theory::{AuditOptions, Manifest, PermittedAxiom};
 use llvtp4lean::{Emitter, emit_term};
@@ -363,24 +363,24 @@ fn show_diagnostics(report: &Report) {
 
 fn certificate(mut args: Args) -> Result<bool> {
     let (manifest, options) = load_options(&mut args)?;
+    let allow_other_revision = args.flag("--allow-other-revision");
     let mut inputs = args.files(2)?;
     let path = inputs.pop().expect("there are at least two");
     let text = std::fs::read_to_string(&path).map_err(|error| in_file(&path, error))?;
     let certificate: Certificate = text.parse().map_err(|error| in_file(&path, error))?;
     let mut files = Files::new(&manifest, options, &inputs);
+    let applies = "the certificate applies; proofs were not checked again";
     match certificate.validate(&manifest, &mut files)? {
-        Ok(()) => {
-            println!("the certificate applies; proofs were not checked again");
-            if !certificate.covers_own_revision(&manifest) {
-                println!("none of its checkers implements revision {}", certificate.revision);
-            }
-            Ok(true)
+        Ok(()) => println!("{applies}"),
+        Err(error @ CertError::NotEnough { .. }) if allow_other_revision => {
+            println!("{applies}\n{error}");
         }
         Err(error) => {
             eprintln!("llvtp: {error}");
-            Ok(false)
+            return Ok(false);
         }
     }
+    Ok(true)
 }
 
 fn info(mut args: Args) -> Result<bool> {

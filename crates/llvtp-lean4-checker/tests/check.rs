@@ -48,6 +48,7 @@ fn answers_are_those_of_lean() {
         ("core-4.36.0", None, None),
         ("core-4.37.0", None, None),
         ("rules-4.37.0", None, None),
+        ("nested-4.37.0", None, None),
         ("witness-acc-intro", None, None),
         ("witness-acc-theorem", None, Some(("accTheorem", same))),
         ("witness-partial-eta", Some(("partialEta", same)), None),
@@ -120,9 +121,28 @@ fn quotients_need_equality() {
             assert_eq!(modules.len(), count);
             assert_eq!(check(&modules, revision), Outcome::Correct);
         }
-        let (modules, _) = import(&export(false), usize::MAX).unwrap();
+        // Quot does not mention Eq, so a library can also have them the other way round.
+        let swapped = |text: &str| {
+            let (mut modules, _) = import(text, 1).unwrap();
+            modules.reverse();
+            check(&modules, revision)
+        };
+        assert_eq!(swapped(&export(true)), Outcome::Correct);
+
         let expected = wrong("Quot", "needs the usual definition of Eq");
+        let (modules, _) = import(&export(false), usize::MAX).unwrap();
         assert_eq!(check(&modules, revision), expected);
+        // It is still compared if it comes later. This one has the type of its constructor.
+        let other = eq.unwrap();
+        let types = other.find("\"types\":").unwrap();
+        let ty = |text: &str| {
+            let start = text.find("\"type\":").unwrap();
+            text[start..].split(['}', ',']).next().unwrap().to_owned()
+        };
+        let changed = other[types..].replace(&ty(&other[types..]), &ty(other));
+        let other = export(true).replace(other, &format!("{}{changed}", &other[..types]));
+        assert_ne!(other, export(true));
+        assert_eq!(swapped(&other), expected);
     }
 }
 
@@ -143,7 +163,7 @@ fn recorded_properties_are_compared() {
         "isReflexive",
         "k",
     ];
-    let sources = ["witness-prop-eta", "witness-acc-intro"].map(fixture);
+    let sources = ["witness-prop-eta", "witness-acc-intro", "nested-4.37.0"].map(fixture);
     for source in &sources {
         for line in source.lines().filter(|line| line.starts_with("{\"inductive\"")) {
             for key in keys.map(|key| format!("\"{key}\":")) {
@@ -164,7 +184,7 @@ fn recorded_properties_are_compared() {
             }
         }
     }
-    assert!(noticed > 100, "{noticed}");
+    assert!(noticed > 400, "{noticed}");
 }
 
 /// An inductive type to be written down in a few words. Terms are written like
@@ -371,7 +391,9 @@ fn judge(given: &Given<'_>) -> Outcome {
     writer.builder.add_decl(Decl::Inductive(Box::new(block))).unwrap();
     let meta = modules[0].meta().clone();
     modules.push(writer.builder.finish(meta));
-    check(&modules, 3)
+    let outcome = check(&modules, 3);
+    assert_eq!(check(&modules, 1), outcome, "the revisions differ");
+    outcome
 }
 
 /// A theorem about two equal things on top of the examples for all rules, proved by
@@ -528,6 +550,15 @@ fn bad_inductive_types_are_rejected() {
             &[(0, "T.mk", "(-> T (Eq@1 T 0 0) T)")],
         ),
         (reserved, 0, &[("_nested.T", "Type")], &[(0, "_nested.T.mk", "_nested.T")]),
+        // Also if the type is applied to its parameters, and without a constructor there is
+        // nothing that Lean looks at.
+        (
+            reserved,
+            1,
+            &[("_nested.T", "(-> Type Type)")],
+            &[(0, "_nested.T.mk", "(-> Type (_nested.T 0))")],
+        ),
+        (missing, 0, &[("_nested.T", "Type")], &[]),
         // In a constructor and in the type itself, of a constant and of a structure.
         (reserved, 0, plain, &[(0, "T.mk", "(-> _nested.a T)")]),
         (reserved, 0, plain, &[(0, "T.mk", "(-> (._nested.a Prop) T)")]),

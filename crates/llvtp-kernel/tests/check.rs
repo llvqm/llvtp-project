@@ -403,6 +403,78 @@ fn audits_compare_what_is_stored_about_types() {
     }
 }
 
+/// A type can be reflexive because of a type that it is nested in, which may be in
+/// another module.
+#[test]
+fn audits_find_out_whether_nested_types_are_reflexive() {
+    let accept = Fake::new(Verdict::Accepted);
+    let outcome = |environment: &Environment| {
+        run(environment, &[&accept], &CheckOptions::default()).outcome == Outcome::Accepted
+    };
+    let is_type = |line: &&str| line.starts_with("{\"inductive\"");
+    let mut found = [0; 2];
+    for (name, prefix) in [("nested-4.37.0", ""), ("rules-4.37.0", "\"numNested\":")] {
+        let source = source(name);
+        assert!(outcome(&environment_with(Manifest::lean4(), &source)));
+        assert!(outcome(&divided(&source)));
+        let types = source.lines().filter(is_type);
+        // Those of the rules that are nested, and all of the others.
+        let types = types.filter(|line| !line.contains(&format!("{prefix}0")) || prefix.is_empty());
+        for line in types {
+            // What follows only makes the test slower.
+            let end = source.find(line).unwrap() + line.len();
+            let start = &source[..end - line.len()];
+            for (at, value) in line.match_indices("\"isReflexive\":") {
+                let (before, after) = line.split_at(at + value.len());
+                let is_reflexive = after.starts_with("true");
+                let rest = after.trim_start_matches(char::is_alphabetic);
+                let changed = format!("{start}{before}{}{rest}\n", !is_reflexive);
+                for environment in
+                    [environment_with(Manifest::lean4(), &changed), divided(&changed)]
+                {
+                    let calls = accept.calls.load(Ordering::Relaxed);
+                    let report = run(&environment, &[&accept], &CheckOptions::default());
+                    assert_eq!(report.outcome, Outcome::Refused, "{name}: {line}");
+                    let reason = "what is stored about the type";
+                    assert!(report.diagnostics[0].contains(reason), "{:?}", report.diagnostics);
+                    assert_eq!(accept.calls.load(Ordering::Relaxed), calls);
+                }
+                found[usize::from(is_reflexive)] += 1;
+            }
+        }
+    }
+    assert!(found[0] > 5 && found[1] > 5, "{found:?}");
+}
+
+/// Nor does any checker need `Eq` to come before `Quot`, whose type does not mention it.
+#[test]
+fn quotients_can_come_before_equality() {
+    for version in ["4.35.0", "4.36.0", "4.37.0"] {
+        let core = source(&format!("core-{version}"));
+        let kinds = ["axiom", "def", "thm", "opaque", "quot", "inductive"];
+        let is_decl =
+            |line: &str| kinds.iter().any(|kind| line.starts_with(&format!("{{\"{kind}\"")));
+        let quot = core.lines().position(|line| line.starts_with("{\"quot\"")).unwrap();
+        let first: String = (core.lines().take(quot + 1).enumerate())
+            .filter(|(at, line)| *at == quot || !is_decl(line))
+            .map(|(_, line)| format!("{line}\n"))
+            .collect();
+        let alone = environment_with(Manifest::lean4(), &first);
+        let mut environment = environment_with(Manifest::lean4(), &first);
+        environment.load_lean_export(core.as_bytes()).unwrap();
+        let loaded = modules(&environment);
+        assert_eq!((loaded.len(), loaded[0].module.decls().len()), (2, 1));
+
+        let strict = CheckOptions::default();
+        assert_eq!(run(&environment, &[&Native], &strict).outcome, Outcome::Accepted);
+        assert_eq!(run(&alone, &[&Native], &strict).outcome, Outcome::Rejected);
+        let Some((lean, nanoda)) = real_backends(version) else { return };
+        let report = run(&environment, &[&lean, &Native, &nanoda], &strict);
+        assert_eq!(report.outcome, Outcome::Accepted, "{version}");
+        assert_eq!(run(&alone, &[&lean], &strict).outcome, Outcome::Rejected);
+    }
+}
+
 /// Lean's checker takes the parameters of a block from one of its types, and does not
 /// look at what the others say.
 #[test]
@@ -488,11 +560,33 @@ fn a_checker_must_implement_the_revision() {
         assert_eq!(backend.calls.load(Ordering::Relaxed), calls, "it was asked");
         let certificate = run(environment, &[backend], &relaxed).certificate.unwrap();
         assert!(!certificate.covers_own_revision(environment.manifest()));
-        assert_eq!(environment.validate(&certificate).unwrap(), Ok(()));
+        // The certificate is as good as the check was.
+        let error = environment.validate(&certificate).unwrap().unwrap_err();
+        assert!(matches!(error, CertError::NotEnough { .. }), "{error}");
+        assert!(error.to_string().contains(reason), "{error}");
+        // Everything else is said first.
+        let other = Certificate { axioms: Vec::new(), ..certificate };
+        let error = environment.validate(&other).unwrap().unwrap_err();
+        assert!(matches!(error, CertError::Audit(_)), "{error}");
     }
     // Next to another checker, one with a gap is useful.
     for nanoda in &with_gaps {
-        assert_eq!(run(&old, &[nanoda, &without], &strict).outcome, Outcome::Accepted);
+        let certificate = run(&old, &[nanoda, &without], &strict).certificate.unwrap();
+        assert_eq!(old.validate(&certificate).unwrap(), Ok(()));
+    }
+    // A checker can turn out to have a gap after it signed.
+    let mut certificate = run(&new, &[&Native], &strict).certificate.unwrap();
+    assert_eq!(new.validate(&certificate).unwrap(), Ok(()));
+    for (version, gaps) in [("0.1.0", 3), ("0.1.1", 1)] {
+        certificate.checkers[0].version = version.into();
+        let Err(CertError::NotEnough { revision: 3, reasons }) =
+            new.validate(&certificate).unwrap()
+        else {
+            panic!("{version}");
+        };
+        let reason = format!("llvtp {version} is not enough alone, as it accepts ");
+        assert!(reasons[0].starts_with(&reason), "{reasons:?}");
+        assert_eq!((reasons.len(), reasons[0].matches(" and ").count()), (1, gaps - 1));
     }
     // An unknown one never counts, not even next to others.
     let unknown = nanoda("9");

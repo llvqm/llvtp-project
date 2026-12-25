@@ -53,6 +53,38 @@ const OPS: [(Op, &str); 12] = [
     (Op::Right, "Nat.shiftRight"),
 ];
 
+/// Other constants that programs and equations between them can have. Which ones a case
+/// has depends on the case.
+const CONSTANTS: [&str; 19] = [
+    "Nat",
+    "Nat.succ",
+    "Nat.rec",
+    "Nat.beq",
+    "Nat.ble",
+    "Bool",
+    "Bool.true",
+    "Bool.false",
+    "Bool.not",
+    "Bool.rec",
+    "Prod",
+    "Prod.mk",
+    "Prod.rec",
+    "List",
+    "List.nil",
+    "List.cons",
+    "List.rec",
+    "Eq",
+    "Eq.refl",
+];
+
+/// These are only used if the source has them.
+const OPTIONAL: [&str; 2] = ["Prod.fst", "Prod.snd"];
+
+/// All constants that a source needs.
+pub fn needed() -> impl Iterator<Item = &'static str> {
+    OPS.into_iter().map(|(_, path)| path).chain(CONSTANTS)
+}
+
 type Var = u32;
 
 /// Every binder has a variable of its own.
@@ -554,8 +586,9 @@ struct Lean<'d, 'a> {
 
 impl Lean<'_, '_> {
     fn constant(&mut self, path: &str, levels: &[usize]) -> Id {
+        debug_assert!(needed().chain(OPTIONAL).any(|other| other == path), "{path} is not listed");
         let levels = levels.iter().map(|level| numeral(self.draft, *level)).collect();
-        let name = self.draft.source.name(path).unwrap_or_else(|| panic!("no {path}"));
+        let name = self.draft.source.name(path).expect("`missing` was asked before");
         self.draft.add(Expr::Const(name, levels))
     }
 

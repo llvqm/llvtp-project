@@ -51,13 +51,19 @@ impl Checker<'_> {
     }
 
     /// Checks that `Eq` is what the type of `Quot.lift` needs.
+    ///
+    /// It may be declared after `Quot`, whose type does not mention it, because then
+    /// the order of their modules says nothing. This only compares what `Eq` is with
+    /// what it has to be, and that does not depend on anything else. Whether it is
+    /// correct is found out when its own turn comes.
     fn check_equality(&mut self) -> Result<()> {
         let wrong = || reject("needs the usual definition of Eq");
-        let Some(eq) = self.find(self.known.eq) else { return wrong() };
+        let env = self.env;
+        let Some((eq, _)) = env.find(self.known.eq) else { return wrong() };
         let Kind::Inductive(inductive) = &eq.kind else { return wrong() };
         let [refl] = inductive.ctors[..] else { return wrong() };
-        let refl = self.get(refl)?;
-        for (constant, is_type) in [(&eq, true), (&refl, false)] {
+        let Some((refl, _)) = env.find(refl) else { return wrong() };
+        for (constant, is_type) in [(eq, true), (refl, false)] {
             let [level] = self.param_levels(constant)?;
             let sort = self.store.sort(level);
             let alpha = self.variable(sort);
