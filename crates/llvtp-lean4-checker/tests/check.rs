@@ -471,6 +471,62 @@ fn large_numbers_and_texts_count_as_terms() {
     assert_eq!(unfinished(&text, &few), TOO_MANY);
 }
 
+/// A type can mention a constant with a very long name in each of many places. To look at
+/// the parts of the name takes time, so they count as steps. Limits are only looked at
+/// after thousands of steps, and here is nothing else that takes so many.
+#[test]
+fn parts_of_names_count_as_steps() {
+    let library = Library::new();
+    let mut writer = Writer {
+        builder: ModuleBuilder::new(Limits::default()),
+        library: &library,
+        digests: HashMap::new(),
+    };
+    let long = vec!["n"; 10_000].join(".");
+    let axiom = writer.head(&long, "Type");
+    let name = axiom.name;
+    writer.builder.add_decl(Decl::Axiom { head: axiom, is_unsafe: false }).unwrap();
+    let levels = writer.builder.levels(&[]).unwrap();
+    let own = writer.name("Long");
+    let mut ty = writer.builder.expr(Expr::Const(own, levels)).unwrap();
+    const FIELDS: u32 = 100;
+    for _ in 0..FIELDS {
+        let field = writer.builder.expr(Expr::Const(name, levels)).unwrap();
+        let (name, info) = (NameId::ANONYMOUS, BinderInfo::Default);
+        ty = writer.builder.expr(Expr::Pi { name, info, ty: field, body: ty }).unwrap();
+    }
+    let ctor = writer.name("Long.mk");
+    let sort = writer.term("Type");
+    let block = InductiveBlock {
+        types: Box::new([InductiveType {
+            head: Head { name: own, level_params: Box::new([]), ty: sort },
+            num_params: 0,
+            num_indices: 0,
+            num_nested: 0,
+            is_rec: false,
+            is_reflexive: false,
+            is_unsafe: false,
+            all: Box::new([own]),
+            ctors: Box::new([ctor]),
+        }]),
+        ctors: Box::new([Constructor {
+            head: Head { name: ctor, level_params: Box::new([]), ty },
+            inductive: own,
+            index: 0,
+            num_params: 0,
+            num_fields: FIELDS,
+            is_unsafe: false,
+        }]),
+        recursors: Box::new([]),
+    };
+    writer.builder.add_decl(Decl::Inductive(Box::new(block))).unwrap();
+    let module = writer.builder.finish(Default::default());
+    let options = Options { threads: 1, terms: 0, ..Options::new(3) };
+    let expected =
+        Outcome::Unfinished { declaration: Some("Long".to_owned()), reason: TOO_MANY.to_owned() };
+    assert_eq!(program(&[module]).check(&options), expected);
+}
+
 /// One operation is not interrupted, but there is no answer after it.
 #[test]
 fn no_answer_comes_too_late() {

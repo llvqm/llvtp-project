@@ -77,11 +77,12 @@ fn main() -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
         Err(commands::Error::Usage(message)) => {
-            eprintln!("llvtp: {message}\n\n{USAGE}");
+            commands::complain(message);
+            eprintln!("\n{USAGE}");
             ExitCode::from(2)
         }
         Err(commands::Error::Failed(message)) => {
-            eprintln!("llvtp: {message}");
+            commands::complain(message);
             ExitCode::from(3)
         }
     }

@@ -1,9 +1,11 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
-use std::fmt::Write;
 use std::sync::Arc;
 
 use crate::decl::Decl;
 use crate::digest::Digest;
+use crate::error::IrError;
+use crate::limits::within;
 use crate::term::{
     DeclId, Expr, ExprId, ExtId, ExtNode, ImportId, Level, LevelId, LevelsId, Name, NameId, StrId,
 };
@@ -149,9 +151,22 @@ impl Module {
     }
 
     /// Renders a name so that different names never look the same: components
-    /// that could be misread are quoted as `«…»`.
+    /// that could be misread are quoted as `«…»`. Modules with names that take more
+    /// than a mebibyte have no digests, and so they cannot be linked. Of such a name
+    /// this shows only the end.
     pub fn display_name(&self, id: NameId) -> String {
         display_name(&self.tables, id)
+    }
+
+    /// The same for messages: only the end of a name that is very long.
+    pub fn short_name(&self, id: NameId) -> String {
+        name_within(&self.tables, id, SHORT)
+    }
+
+    /// Number of entries in the tables.
+    pub(crate) fn entries(&self) -> u64 {
+        let symbols = self.tables.names.len() + self.tables.levels.len();
+        (symbols + self.tables.exprs.len() + self.decls.len()) as u64
     }
 
     /// An index for looking constants up by their rendered names.
@@ -225,46 +240,127 @@ fn needs_quotes(component: &str) -> bool {
             .any(|c| matches!(c, '.' | '«' | '»' | '\\') || c.is_whitespace() || c.is_control())
 }
 
+/// Bytes of the longest name that is shown in full.
+const LONGEST: usize = 1 << 20;
+/// Bytes of a name in a message.
+const SHORT: usize = 1000;
+
 pub(crate) fn display_name(tables: &Tables, id: NameId) -> String {
-    let mut components = Vec::new();
-    let mut current = id;
+    name_within(tables, id, LONGEST)
+}
+
+fn is_escaped(c: char) -> bool {
+    matches!(c, '«' | '»' | '\\') || c.is_control()
+}
+
+/// Length of a character between quotes.
+fn quoted_len(c: char) -> usize {
+    // `\u{…}` with as many digits as needed.
+    if is_escaped(c) { c.escape_unicode().len() } else { c.len_utf8() }
+}
+
+/// Length of a component as [`display_name`] shows it.
+fn component_len(component: &str) -> usize {
+    if needs_quotes(component) {
+        2 * '«'.len_utf8() + component.chars().map(quoted_len).sum::<usize>()
+    } else {
+        component.len()
+    }
+}
+
+/// Renders a name, or if it takes more than `max` bytes, `…` and about so many bytes
+/// from its end.
+fn name_within(tables: &Tables, id: NameId, max: usize) -> String {
+    // The components from the last to the first.
+    let mut parts: Vec<String> = Vec::new();
+    let (mut current, mut left) = (id, max);
     loop {
-        match tables.names[current.index()] {
+        let (prefix, part, is_whole) = match tables.names[current.index()] {
             Name::Anonymous => break,
             Name::Str(prefix, string) => {
-                components.push(Component::Str(&tables.strings[string.index()]));
-                current = prefix;
-            }
-            Name::Num(prefix, number) => {
-                components.push(Component::Num(number));
-                current = prefix;
-            }
-        }
-    }
-    let mut out = String::new();
-    for component in components.iter().rev() {
-        if !out.is_empty() {
-            out.push('.');
-        }
-        match component {
-            Component::Num(number) => {
-                let _ = write!(out, "{number}");
-            }
-            Component::Str(string) if needs_quotes(string) => {
-                out.push('«');
-                for c in string.chars() {
-                    if matches!(c, '«' | '»' | '\\') || c.is_control() {
-                        let _ = write!(out, "\\u{{{:x}}}", u32::from(c));
+                let string = &*tables.strings[string.index()];
+                let quoted = needs_quotes(string);
+                let is_whole = component_len(string) <= left;
+                let shown = if is_whole { string } else { end_within(string, left) };
+                let mut part = String::new();
+                part.push_str(if is_whole { "" } else { "…" });
+                part.push_str(if quoted { "«" } else { "" });
+                for c in shown.chars() {
+                    if quoted && is_escaped(c) {
+                        part.extend(c.escape_unicode());
                     } else {
-                        out.push(c);
+                        part.push(c);
                     }
                 }
-                out.push('»');
+                part.push_str(if quoted { "»" } else { "" });
+                (prefix, part, is_whole)
             }
-            Component::Str(string) => out.push_str(string),
+            Name::Num(prefix, number) => (prefix, number.to_string(), true),
+        };
+        left = left.saturating_sub(part.len() + usize::from(!parts.is_empty()));
+        parts.push(part);
+        if !is_whole {
+            break;
         }
+        if left == 0 && prefix != NameId::ANONYMOUS {
+            parts.push("…".to_owned());
+            break;
+        }
+        current = prefix;
     }
-    if out.is_empty() { "[anonymous]".to_owned() } else { out }
+    parts.reverse();
+    if parts.is_empty() { "[anonymous]".to_owned() } else { parts.join(".") }
+}
+
+/// The longest end of a text that takes at most `max` bytes between quotes.
+fn end_within(text: &str, max: usize) -> &str {
+    let mut left = max;
+    let start = (text.char_indices().rev())
+        .take_while(|&(_, c)| {
+            let fits = quoted_len(c) <= left;
+            left = left.saturating_sub(quoted_len(c));
+            fits
+        })
+        .last()
+        .map_or(text.len(), |(at, _)| at);
+    &text[start..]
+}
+
+/// The same as [`Module::short_name`] for a name that is already rendered.
+pub fn shorten(name: &str) -> Cow<'_, str> {
+    if name.len() <= SHORT {
+        return Cow::Borrowed(name);
+    }
+    Cow::Owned(format!("…{}", end_within(name, SHORT)))
+}
+
+/// The length of every name as it is shown, and the size of the strings in them, counted
+/// for each name that has them. Names share strings and prefixes, so both can be far
+/// larger than the tables.
+pub(crate) fn name_lengths(tables: &Tables) -> Result<(Vec<u32>, u64), IrError> {
+    let strings: Vec<usize> = tables.strings.iter().map(|string| component_len(string)).collect();
+    let mut lengths: Vec<u32> = Vec::with_capacity(tables.names.len());
+    let mut bytes = 0;
+    for &name in &tables.names {
+        let (prefix, own) = match name {
+            Name::Anonymous => {
+                lengths.push(0);
+                continue;
+            }
+            Name::Str(prefix, string) => {
+                bytes += tables.strings[string.index()].len() as u64;
+                (prefix, strings[string.index()])
+            }
+            Name::Num(prefix, number) => {
+                (prefix, 1 + number.checked_ilog10().unwrap_or(0) as usize)
+            }
+        };
+        let before = lengths[prefix.index()] as usize;
+        let length = before + usize::from(before > 0) + own;
+        within("bytes of a name", length as u64, LONGEST as u64)?;
+        lengths.push(crate::layout::len32(length));
+    }
+    Ok((lengths, bytes))
 }
 
 /// A name as [`Module::display_name`] renders it, but without quotes, as some

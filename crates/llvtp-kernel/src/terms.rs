@@ -1,9 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use llvtp_ir::{ClosedTerm, Digest, IrError, ModuleDigests};
+use llvtp_ir::{ClosedTerm, Digest, IrError, ModuleDigests, printable_lines, shorten};
 use llvtp_lean4_checker::{Loader, Options, Problem, Program};
 
 use crate::backends::native::Native;
@@ -52,7 +52,7 @@ impl fmt::Display for TermError {
                 write!(f, "`{constant}` depends on `{axiom}`, which is not a permitted axiom")
             }
             Self::Unqualified { reason, .. } | Self::Wrong(reason) | Self::Unfinished(reason) => {
-                write!(f, "{reason}")
+                write!(f, "{}", printable_lines(reason))
             }
             Self::Environment(error) => write!(f, "{error}"),
         }
@@ -172,15 +172,22 @@ impl Environment {
                 .into());
             }
             let digests = ModuleDigests::compute(tables, &self.options().limits)?;
+            let mut seen = HashSet::new();
             for name in term.constants() {
-                let constant = || tables.display_name(name);
+                let constant = || tables.short_name(name);
                 let Some(found) = library.find(digests.name(name)) else {
                     return Err(TermError::UnknownConstant { constant: constant() });
                 };
-                for &axiom in library.axioms(found) {
+                // Many constants share the same set of axioms.
+                let axioms_of = library.axioms(found);
+                if !seen.insert(std::ptr::from_ref(axioms_of)) {
+                    continue;
+                }
+                for &axiom in axioms_of {
                     let used = axioms.get(&library.key(axiom).semantic_closure);
                     if !used.is_some_and(|used| used.permitted) {
-                        let axiom = used.map_or("an unknown axiom", |used| &used.name).to_owned();
+                        let axiom = used.map_or("an unknown axiom", |used| &used.name);
+                        let axiom = shorten(axiom).into_owned();
                         return Err(TermError::Axiom { constant: constant(), axiom });
                     }
                 }

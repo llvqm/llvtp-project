@@ -6,7 +6,7 @@ use llvtp_ir::{
     BinderInfo, ClosedTerm, Constructor, Decl, Digest, Expr, ExprId, Head, Hints, InductiveBlock,
     InductiveType, IrError, Level, LevelId, LevelsId, Library, Limits, LinkedId, Meta, Module,
     ModuleBuilder, ModuleDigests, Name, NameId, QuotKind, Recursor, RecursorRule, Safety,
-    is_numeral,
+    is_numeral, shorten,
 };
 use llvtp_theory::Manifest;
 
@@ -280,7 +280,7 @@ impl<'a, R: BufRead> Importer<'a, R> {
             let decl = module.decl(id);
             let found = library.find(digests.name(decl.name()));
             if found.map(|found| library.interface(found)) != Some(digests.interface(id)) {
-                let constant = module.display_name(decl.name());
+                let constant = module.short_name(decl.name());
                 return Err(ImportErrorKind::Conflict { constant });
             }
         }
@@ -556,15 +556,16 @@ impl Export {
         Ok(true)
     }
 
-    /// A readable form for messages about names not in any module yet.
+    /// A readable form for messages about names not in any module yet. Nothing limits
+    /// their length so far, so this shows only the end of a long one.
     fn display(&self, name: u32) -> String {
-        let mut parts = Vec::new();
-        let mut current = name;
-        loop {
+        let mut parts: Vec<String> = Vec::new();
+        let (mut current, mut len) = (name, 0);
+        while len <= 1000 {
             current = match self.names[current as usize] {
                 GivenName::Anonymous => break,
                 GivenName::Str { prefix, string } => {
-                    parts.push(self.strings.get(string).to_owned());
+                    parts.push(shorten(self.strings.get(string)).into_owned());
                     prefix
                 }
                 GivenName::Num { prefix, number } => {
@@ -572,9 +573,10 @@ impl Export {
                     prefix
                 }
             };
+            len += parts.last().map_or(0, String::len) + 1;
         }
         parts.reverse();
-        parts.join(".")
+        shorten(&parts.join(".")).into_owned()
     }
 
     fn add_name(&mut self, id: u32, payload: &Payload<'_>, limits: &Limits) -> Result<()> {

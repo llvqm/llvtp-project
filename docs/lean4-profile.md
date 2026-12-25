@@ -195,4 +195,16 @@ It does not cover
   `--module-terms 65536` as well, blocks are smaller and it stays at 170 MB.
 
 Temporary files are in directories named `llvtp-*` in the system's temporary
-directory. They are deleted at the end, but not if LLVTP is killed.
+directory. They are deleted at the end, but not if LLVTP is killed. External checkers that
+are running then go on until they are done.
+
+## Names in messages
+
+Names can contain any character. In what `llvtp` prints about modules, characters that a
+terminal acts on or that cannot be seen are written like `\u{1b}`: control characters, and
+marks for the direction of text. Lines after the first of a message are indented. So a line
+that begins with `accepted` is always the answer of LLVTP. The messages of the
+[C interface](kernel-abi.md) are treated in the same way.
+
+Messages show only the end of a name with more than about 1000 characters. Exports,
+certificates and the list of axioms have it in full.

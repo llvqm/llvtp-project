@@ -41,4 +41,34 @@ end
 /-- A proposition, whose recursor only makes propositions. -/
 inductive Holds : Prop | leaf | node (both : And Holds (Nat → Holds))
 
+/-! A note such as `outParam` around the type of an argument hides from Lean that it is a
+function, but recursors do not have these notes. -/
+
+structure Noted (α : Type) : Type where
+  apply : outParam (Nat → α)
+
+structure Both (α β : Type) : Type where
+  noted : outParam (Nat → α)
+  plain : Nat → β
+
+/-- Not reflexive, and neither are the next three. -/
+inductive ByDefault | leaf | node (children : Nat → ByDefault := by exact fun _ => .leaf)
+inductive ByOutParam | leaf | node (children : outParam (Nat → ByOutParam))
+inductive ByNoted | leaf | node (children : Noted ByNoted)
+inductive ByNotedArgument | node (children : List (semiOutParam (Nat → ByNotedArgument)))
+
+/-- Not reflexive, since the function of `Both` that is not noted does not mention it. -/
+inductive ByFirst | leaf | node (children : Both ByFirst Nat)
+
+/-- Reflexive, because of the other one. -/
+inductive BySecond | leaf | node (noted : outParam (Nat → BySecond)) (children : Both Nat BySecond)
+
+/-- Reflexive only because of what `List.cons` gets as an argument, after a noted one. -/
+inductive ByPair | node (children : Noted ByPair) (more : List (Nat → ByPair))
+
+/-- With parameters and an index. -/
+inductive Indexed (α : Type) : Nat → Type
+  | leaf : Indexed α 0
+  | node (n : Nat) (noted : Noted (Indexed α 0)) (more : Fun (α × Indexed α 1)) : Indexed α (n + 1)
+
 end Nested

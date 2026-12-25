@@ -122,8 +122,16 @@ results with what the export says, and nanoda does not compare the last one. A
 module could state them wrongly and be accepted. The
 [audit](theory-abi.md#audit) now recomputes them.
 
-One case remains: whether a type is reflexive *through a type that it is nested in*
-is not verified, only that the flag is not missing where it is evident.
+A type can also be reflexive *through a type that it is nested in*. Lean decides this by how
+the arguments of that type's constructors are written, before anything is computed. The audit
+finds it out from the recursor and from the declaration of the other type.
+[nested.lean](../tests/fixtures/nested.lean) has examples of both answers.
+
+**One kind of type is refused although it is right.** If a function type in a constructor is
+marked with `no_index`, as in `node : no_index (Nat → T) → T`, Lean does not see that it is
+one and says that `T` is not reflexive. `leanexport` leaves the mark out, so nothing in the
+export explains the answer. The audit refuses it, and would accept the opposite. The checkers
+do not use this value. No type in `Lean` or Mathlib is written like this.
 
 ## Libraries
 

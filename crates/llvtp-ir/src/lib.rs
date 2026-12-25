@@ -24,6 +24,7 @@ mod library;
 mod limits;
 mod module;
 mod term;
+mod text;
 
 pub use builder::{ModuleBuilder, is_numeral};
 pub use closed::ClosedTerm;
@@ -38,11 +39,12 @@ pub use encode::{OptionalSection, encode, encode_with, encode_within};
 pub use error::IrError;
 pub use library::{Library, Mark};
 pub use limits::Limits;
-pub use module::{DeclKey, Import, Meta, Module, NameIndex, unquoted};
+pub use module::{DeclKey, Import, Meta, Module, NameIndex, shorten, unquoted};
 pub use term::{
     BinderInfo, DeclId, Expr, ExprId, ExtChild, ExtId, ExtNode, ImportId, Level, LevelId, LevelsId,
     LinkedId, Name, NameId, StrId,
 };
+pub use text::{printable, printable_lines};
 
 /// Proof ABI version of containers, frozen since 1.0. A new minor version adds
 /// things that older readers must not overlook, and is written only into

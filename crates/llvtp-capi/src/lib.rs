@@ -15,10 +15,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::time::Duration;
 
-use llvtp_ir::{ClosedTerm, IrError, Meta};
+use llvtp_ir::{ClosedTerm, IrError, Meta, printable_lines};
 use llvtp_kernel::{
-    BACKENDS, Backends, Capabilities, CheckOptions, Choice, EnvError, Environment, LoadError,
-    LoadOptions, Outcome, Output, Report, TermError,
+    BACKENDS, BackendError, Backends, Capabilities, CheckOptions, Choice, EnvError, Environment,
+    LoadError, LoadOptions, Outcome, Output, Report, TermError,
 };
 use llvtp_theory::{AuditOptions, Manifest, PermittedAxiom};
 use llvtp4lean::{EmitError, ImportError, ImportErrorKind, emit_term};
@@ -204,7 +204,7 @@ unsafe fn guard_env(
         let env = unsafe { env.as_mut() }.ok_or(E_ARGUMENT)?;
         env.diagnostics.clear();
         body(&mut env.environment).map_err(|failure| {
-            env.diagnostics.extend(failure.message);
+            env.diagnostics.extend(failure.message.map(|text| printable_lines(&text)));
             failure.status
         })
     })
@@ -384,8 +384,9 @@ pub unsafe extern "C" fn llvtp_backend_caps_v1(backend: Str, result: *mut u64) -
     guard(|| {
         // SAFETY: the caller passes null or valid pointers.
         let (result, backend) = unsafe { (out(result, 0)?, text(backend)?) };
+        let known = Some(backend).filter(|name| BACKENDS.contains(name));
         let Capabilities { reports_count, enforces_axioms, explains_rejection } =
-            llvtp_kernel::capabilities(backend).ok_or(E_UNAVAILABLE)?;
+            known.and_then(llvtp_kernel::capabilities).ok_or(E_UNAVAILABLE)?;
         *result = u64::from(reports_count)
             | u64::from(enforces_axioms) << 1
             | u64::from(explains_rejection) << 2;
@@ -625,6 +626,10 @@ pub unsafe extern "C" fn llvtp_check_v1(
         // SAFETY: as above.
         let names = names.iter().map(|&name| unsafe { text(name) });
         let names = names.collect::<Result<Vec<_>, _>>()?;
+        // There are others for the theories that this interface does not have.
+        if let Some(other) = names.iter().find(|name| !BACKENDS.contains(name)) {
+            return Err(Failure::new(E_UNAVAILABLE, BackendError::Unknown((*other).to_owned())));
+        }
         let backends = |meta: &Meta| -> Result<Backends<'_>, Failure> {
             let toolchain = Choice::new(Some(spec).filter(|spec| !spec.is_empty()), meta);
             llvtp_kernel::backends(names, toolchain)

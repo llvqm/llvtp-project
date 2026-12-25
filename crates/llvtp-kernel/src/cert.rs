@@ -1,7 +1,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use llvtp_ir::{Digest, Library, Meta};
+use llvtp_ir::{Digest, Library, Meta, printable};
 use llvtp_theory::{AuditOptions, AuditReport, Auditor, Manifest, PermittedAxiom, Violation};
 
 use crate::source::{LoadError, Loaded, Modules};
@@ -103,7 +103,9 @@ impl fmt::Display for CertError {
             Self::Malformed { line } => write!(f, "malformed certificate, line {line}"),
             Self::NoCheckers => write!(f, "the certificate names no checker"),
             Self::Mismatch { what } => write!(f, "the certificate is for another {what}"),
-            Self::UnknownChecker { id, version } => write!(f, "unknown checker {id} {version}"),
+            Self::UnknownChecker { id, version } => {
+                write!(f, "unknown checker {} {}", printable(id), printable(version))
+            }
             Self::Revoked { id, version, reason } => {
                 write!(f, "{id} {version} is revoked: {reason}")
             }
@@ -167,20 +169,21 @@ impl Certificate {
         let mut meta = None;
         while let Some(Loaded { module, digests, first }) = modules.next_module(&mut library)? {
             auditor.module(&module, &digests, &library, first);
+            library.set_attached(auditor.memory());
             meta.get_or_insert_with(|| module.meta().clone());
         }
         let meta = meta.ok_or(LoadError::Nothing)?;
-        Ok(self.judge(manifest, library.digest(0), &meta, auditor))
+        Ok(self.judge(manifest, &library, &meta, auditor))
     }
 
     fn judge(
         &self,
         manifest: &Manifest,
-        module: Digest,
+        library: &Library,
         meta: &Meta,
         auditor: Auditor<'_>,
     ) -> Result<(), CertError> {
-        if self.module != module {
+        if self.module != library.digest(0) {
             return Err(CertError::Mismatch { what: "module" });
         }
         if self.theory != meta.theory || self.revision != meta.theory_revision {
@@ -198,7 +201,7 @@ impl Certificate {
                 return Err(CertError::Revoked { id, version, reason: revoked.reason.clone() });
             }
         }
-        let report = auditor.finish().map_err(CertError::Audit)?;
+        let report = auditor.finish(library).map_err(CertError::Audit)?;
         if split_axioms(&report) != (self.axioms.clone(), self.unused_axioms.clone()) {
             return Err(CertError::Mismatch { what: "set of axioms" });
         }

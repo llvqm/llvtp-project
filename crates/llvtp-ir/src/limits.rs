@@ -20,11 +20,22 @@ pub struct Limits {
     /// estimated from entry counts rather than measured, and checked before
     /// tables are built.
     pub memory: u64,
-    /// Work for finding out what the declarations of a module depend on, counted
-    /// in visits to a term. Declarations share subterms, so this can exceed `exprs`.
-    /// The default takes about ten seconds. All of Mathlib as one module would need
-    /// less than half of it.
-    pub closure_work: u64,
+    /// Work for digests and for finding out what declarations depend on, beyond what
+    /// is allowed for each entry of the tables. It is counted in visits to a term, over
+    /// all modules of a library. Declarations share subterms and names share strings, so
+    /// the work can exceed their number. The default takes a few seconds. Mathlib needs
+    /// none of it.
+    pub extra_work: u64,
+}
+
+/// Work that is always allowed for each entry, so the time for reading modules is at
+/// most proportional to their size. No module of Mathlib needs more than 14.
+const WORK_PER_ENTRY: u64 = 64;
+
+/// Checks the work for tables with so many entries.
+pub(crate) fn work_within(work: u64, entries: u64, limits: &Limits) -> Result<(), IrError> {
+    let limit = limits.extra_work.saturating_add(entries.saturating_mul(WORK_PER_ENTRY));
+    within("work", work, limit)
 }
 
 impl Default for Limits {
@@ -37,7 +48,7 @@ impl Default for Limits {
             decls: 1 << 24,
             list_len: 1 << 16,
             memory: 1 << 30,
-            closure_work: 1 << 31,
+            extra_work: 1 << 28,
         }
     }
 }
