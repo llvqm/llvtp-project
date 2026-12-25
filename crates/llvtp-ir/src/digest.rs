@@ -6,8 +6,8 @@ use sha2::{Digest as _, Sha256};
 use crate::decl::Decl;
 use crate::error::IrError;
 use crate::layout::{self, Sink};
-use crate::limits::{Limits, within};
-use crate::module::Module;
+use crate::limits::{Limits, within, work_within};
+use crate::module::{Module, name_lengths};
 use crate::term::{DeclId, Expr, ExprId, ImportId, LevelId, Name, NameId, StrId};
 
 /// A SHA-256 digest. Its text form is `sha256:` followed by 64 hex digits.
@@ -185,21 +185,31 @@ pub struct ModuleDigests {
     names: Vec<Digest>,
     decls: Vec<DeclDigests>,
     interfaces: Vec<Digest>,
-    deps: Vec<Box<[Dep]>>,
+    deps: Dependencies,
     module: Digest,
+    /// What it took to compute them; see [`Limits::extra_work`].
+    pub(crate) work: u64,
+    /// Bytes of the names of all axioms as they are shown.
+    pub(crate) axiom_names: u64,
 }
 
 impl ModuleDigests {
     pub fn compute(module: &Module, limits: &Limits) -> Result<Self, IrError> {
+        let (lengths, bytes) = name_lengths(&module.tables)?;
+        // To hash a byte of a name takes less time than to visit a term.
+        work_within(bytes, module.entries(), limits)?;
+        let axioms = module.decls().iter().filter(|decl| matches!(decl, Decl::Axiom { .. }));
+        let axiom_names = axioms.map(|decl| u64::from(lengths[decl.name().index()])).sum();
+        drop(lengths);
         let (names, levels) = symbol_digests(module);
         let (exact, semantic, deps) = std::thread::scope(|scope| {
             let exact = scope.spawn(|| decl_digests::<false>(module, &names, &levels).0);
             let semantic = scope.spawn(|| decl_digests::<true>(module, &names, &levels));
-            let deps = dependencies(module, limits);
+            let deps = dependencies(module, bytes, limits);
             let join = "digest computation does not panic";
             (exact.join().expect(join), semantic.join().expect(join), deps)
         });
-        let ((semantic, interfaces), deps) = (semantic, deps?);
+        let ((semantic, interfaces), (deps, work)) = (semantic, deps?);
         let closure = closures(Domain::Closure, module, &names, &exact, &deps);
         let semantic_closure = closures(Domain::SemanticClosure, module, &names, &semantic, &deps);
         let meta = &module.meta;
@@ -212,7 +222,7 @@ impl ModuleDigests {
                 semantic_closure: semantic_closure[at],
             })
             .collect();
-        Ok(Self { names, decls, interfaces, deps, module: digest })
+        Ok(Self { names, decls, interfaces, deps, module: digest, work, axiom_names })
     }
 
     pub fn decl(&self, id: DeclId) -> &DeclDigests {
@@ -349,8 +359,16 @@ fn cores(module: &Module) -> Vec<Option<ExprId>> {
 /// many visits to a term.
 const DEP_WORK: u64 = 32;
 
-fn dependencies(module: &Module, limits: &Limits) -> Result<Vec<Box<[Dep]>>, IrError> {
-    let (mut work, mut memory) = (0u64, module.memory());
+/// What each declaration mentions directly.
+type Dependencies = Vec<Box<[Dep]>>;
+
+/// The dependencies of each declaration, and the work so far.
+fn dependencies(
+    module: &Module,
+    mut work: u64,
+    limits: &Limits,
+) -> Result<(Dependencies, u64), IrError> {
+    let mut memory = module.memory();
     let cores = cores(module);
     let mut seen = vec![u32::MAX; module.exprs().len()];
     let mut stack = Vec::new();
@@ -372,6 +390,7 @@ fn dependencies(module: &Module, limits: &Limits) -> Result<Vec<Box<[Dep]>>, IrE
                 }
             }
             module.tables.for_each_child(expr, |child| {
+                work += 1;
                 if let Some(child) = cores[child.index()]
                     && seen[child.index()] != id.0
                 {
@@ -383,11 +402,11 @@ fn dependencies(module: &Module, limits: &Limits) -> Result<Vec<Box<[Dep]>>, IrE
         deps.dedup();
         work += deps.len() as u64 * DEP_WORK;
         memory += size_of_val(&deps[..]) as u64;
-        within("closure work", work, limits.closure_work)?;
+        work_within(work, module.entries(), limits)?;
         within("memory", memory, limits.memory)?;
         all.push(deps.into_boxed_slice());
     }
-    Ok(all)
+    Ok((all, work))
 }
 
 /// A closure digest covers the declaration and, for each direct dependency,

@@ -45,14 +45,22 @@ The ABIs, digests and certificates are those of 0.1.0.
 
 ## 0.1.2
 
-Not released yet. A file could cause much more work than the
-[limits](lean4-checker.md#limits) say. None of this made a wrong proof pass.
+**A file could make a terminal show another answer than the one it got.** Names and
+descriptions from a file were printed as they are, with control characters. A file that was
+refused could so replace what was on the screen. The exit status was right, and so were
+certificates. Now such characters are [written as numbers](lean4-profile.md#names-in-messages).
+
+A file could also cause much more work than the [limits](lean4-checker.md#limits) say. None
+of this made a wrong proof pass.
 
 - The audit went through a long type again for each constructor that has it, and through
   all permitted axioms for each axiom.
 - Finding out what a declaration depends on went through all terms that it shares with
-  others.
-- Universe levels, names and sets of axioms did not count towards any limit.
+  others. This work had a limit for each module, but there can be any number of modules.
+  Now there is one for all of them together, and it depends on their size.
+- Universe levels, names and sets of axioms did not count towards any limit. Names can share
+  long parts, so a file of 1 MB could take 1.5 GB of memory in spite of `--max-memory 16M`.
+- `--timeout` did not hold while the checker looked at the parts of very long names.
 - `llvtp term type` did not look at the time while it wrote a large number, and a name with
   millions of parts ended the program.
 - After a failed import the environment kept the memory that the import had taken, so that
@@ -75,13 +83,26 @@ if none of its checkers [would be enough](theory-abi.md#certificates) for a chec
 only name nanoda, or only LLVTP's own checker of version 0.1.0 or 0.1.1. Checkers with gaps
 are still [not revoked](theory-abi.md#revocation), so next to another checker they do no harm.
 
-The ABIs and digests are those of 0.1.0, and so is the format of certificates.
+The ABIs and digests are those of 0.1.0, and so is the format of certificates. A name that
+takes more than 1 MiB is [refused now](lean4-checker.md#limits). No library that was tested
+has one with more than a few hundred characters.
+
+New are the drafts for [Rocq](rocq-profile.md) and [Agda](agda-profile.md). They have to be
+asked for with `--theory`, only the program has them, and nothing about them is stable.
+
+Known and not changed:
+
+- A type is refused if one of its constructors has [`no_index` around a
+  function](lean4-audit.md#what-checkers-do-not-compare). For types that are nested in others,
+  0.1.1 did not notice the value that this is about.
+- If LLVTP is killed, the programs that it started go on until they are done.
+- A file that is made for it can slow down the import for Rocq and the audit for Agda.
 
 ## Later
 
 | Version | Goal |
 |---|---|
-| next | Rocq and Agda. Drafts for [Rocq](rocq-profile.md) and [Agda](agda-profile.md) cover equality, plain data and simple recursion |
+| next | More of Rocq and Agda. The drafts cover equality, plain data and simple recursion |
 | then | QDTS, with a logical framework as a profile |
 | 1.0 | Long-term compatibility |
 

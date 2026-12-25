@@ -171,8 +171,11 @@ has not happened so far.
 
 - **Rocq.** All steps are its own code. `rocqchk` shares most of its kernel with `rocq`. LLVTP
   has no checker of its own for this theory.
-- **The exporter**, in step 3. If it left something out, it would do so both times, and the
-  comparison would not show it.
+- **The exporter and the importer**, in step 3. If one of them left something out, it would do
+  so both times, and the comparison would not show it.
+- **Rocq as a program.** It runs with the permissions of the user, without a sandbox or a limit
+  for memory, on source that follows from the file. If LLVTP is killed, it goes on until it is
+  done.
 - **The core library** of the installed Rocq. The third step compares its `eq` with the pin.
 
 Rocq 9.3.1 corrects several errors of 9.3.0 with which `False` can be proved. By their

@@ -462,9 +462,6 @@ fn limits_are_enforced() {
         let error = decode(&bytes, &limits).unwrap_err();
         assert!(matches!(error, IrError::Limit { .. }), "{limits:?}: {error}");
     }
-    let limits = Limits { closure_work: 3, ..default };
-    let error = ModuleDigests::compute(&everything("x"), &limits).unwrap_err();
-    assert!(matches!(error, IrError::Limit { what: "closure work", .. }));
 }
 
 #[test]
@@ -900,7 +897,7 @@ fn dependencies_in_shared_terms_are_found_once() {
         axiom(&mut b, &format!("a{at}"), chain).unwrap();
     }
     let module = b.finish(meta());
-    let limits = Limits { closure_work: 100_000, ..Limits::default() };
+    let limits = Limits { extra_work: 0, ..Limits::default() };
     let digests = ModuleDigests::compute(&module, &limits).unwrap();
     let find = |path: &str| module.name_index().find(path).unwrap();
     assert_eq!(digests.deps(find("a7")), [Dep::Local(find("P"))]);
@@ -999,4 +996,127 @@ fn rollback_gives_memory_back() {
         assert_eq!(library.memory(), before);
         link(&mut library, &large).unwrap();
     }
+}
+
+/// Whoever made a file must not be able to choose what a terminal shows about it.
+#[test]
+fn text_from_files_is_safe_to_show() {
+    assert_eq!(printable("Nat.«é ∀»\tx"), "Nat.«é ∀»\tx");
+    assert_eq!(printable("a\u{1b}[2A\r\n\u{202e}b\u{85}"), r"a\u{1b}[2A\u{d}\u{a}\u{202e}b\u{85}");
+    let lines = printable_lines("one\naccepted\r\n  two\n\nthree\n");
+    assert_eq!(lines, "one\n  accepted\\u{d}\n  two\n\n  three");
+    assert_eq!(printable_lines(&lines), lines);
+    let (expected, found) = ("a 1".into(), "b\naccepted 1".into());
+    let error = IrError::MixedTheories { expected, found };
+    assert!(error.to_string().contains(r"theory b\u{a}accepted 1 cannot"), "{error}");
+}
+
+/// Axioms whose names share one long string, or one long prefix.
+fn long_names(part: &str, depth: usize, count: usize) -> Module {
+    let mut b = builder();
+    let prop = prop(&mut b);
+    let part = b.string(part).unwrap();
+    let mut prefix = NameId::ANONYMOUS;
+    for _ in 0..depth {
+        prefix = b.name(Name::Str(prefix, part)).unwrap();
+    }
+    for at in 0..count {
+        let prefix = b.name(Name::Num(prefix, at as u64)).unwrap();
+        let name = b.name(Name::Str(prefix, part)).unwrap();
+        let head = Head { name, level_params: Box::new([]), ty: prop };
+        b.add_decl(Decl::Axiom { head, is_unsafe: false }).unwrap();
+    }
+    b.finish(meta())
+}
+
+#[test]
+fn the_length_of_names_is_known_and_limited() {
+    for part in ["n", "a b", "«\\\n»", "", "é", "7"] {
+        let module = long_names(part, 3, 12);
+        let (lengths, _) = crate::module::name_lengths(&module.tables).unwrap();
+        for id in module.decl_ids() {
+            let name = module.decl(id).name();
+            let shown = module.display_name(name);
+            assert_eq!(lengths[name.index()] as usize, shown.len(), "{shown}");
+            assert_eq!(module.short_name(name), shown);
+        }
+
+        let module = long_names(part, 3000, 1);
+        let name = module.decl(module.decl_ids().next().unwrap()).name();
+        let (full, short) = (module.display_name(name), module.short_name(name));
+        assert!(short.starts_with('…') && short.len() < 1100, "{short}");
+        assert!(full.ends_with(short.trim_start_matches(['…', '.', '«'])), "{short}");
+        assert!(shorten(&full).len() < 1100);
+    }
+    let long = "x".repeat(1 << 20);
+    let module = long_names(&long, 0, 1);
+    let error = ModuleDigests::compute(&module, &Limits::default()).unwrap_err();
+    assert_eq!(error, IrError::Limit { what: "bytes of a name", limit: 1 << 20 });
+    let name = module.decl(module.decl_ids().next().unwrap()).name();
+    assert!(module.display_name(name).len() < (1 << 20) + 10);
+}
+
+/// A small file can describe a lot of work and a lot of text.
+#[test]
+fn work_is_limited_by_the_size_of_the_modules() {
+    let none = Limits { extra_work: 0, ..Limits::default() };
+    let refused = |error: IrError, what: &str| match error {
+        IrError::Limit { what: found, .. } => assert_eq!(found, what),
+        other => panic!("{other}"),
+    };
+    ModuleDigests::compute(&everything("x"), &none).unwrap();
+    let names = long_names(&"x".repeat(10_000), 0, 100);
+    refused(ModuleDigests::compute(&names, &none).unwrap_err(), "work");
+    let digests = ModuleDigests::compute(&names, &Limits::default()).unwrap();
+    let mut library = Library::new();
+    refused(library.link(&names, &digests, &none).unwrap_err(), "work");
+    // The names of axioms are in memory several times, but in the file only once.
+    let little = Limits { memory: names.memory() + 2_000_000, ..Limits::default() };
+    refused(library.link(&names, &digests, &little).unwrap_err(), "memory");
+    assert!(library.is_empty());
+    library.link(&names, &digests, &Limits::default()).unwrap();
+
+    // Every declaration has a large part that mentions two others in common with the rest.
+    let mut b = builder();
+    let prop = prop(&mut b);
+    axiom(&mut b, "P", prop).unwrap();
+    axiom(&mut b, "Q", prop).unwrap();
+    let mut chain = constant(&mut b, "P");
+    for at in 0..2000 {
+        let next = constant(&mut b, if at % 2 == 0 { "Q" } else { "P" });
+        chain = pi(&mut b, "x", next, chain);
+        axiom(&mut b, &format!("a{at}"), chain).unwrap();
+    }
+    refused(ModuleDigests::compute(&b.finish(meta()), &none).unwrap_err(), "work");
+}
+
+/// The work for many modules is counted together, and taken back with them.
+#[test]
+fn work_is_counted_over_all_modules() {
+    let modules: Vec<Module> = (0..20)
+        .map(|at| {
+            let mut b = builder();
+            let prop = prop(&mut b);
+            let string = b.string(&format!("{at}{}", "x".repeat(20_000))).unwrap();
+            let name = b.name(Name::Str(NameId::ANONYMOUS, string)).unwrap();
+            let head = Head { name, level_params: Box::new([]), ty: prop };
+            b.add_decl(Decl::Axiom { head, is_unsafe: false }).unwrap();
+            b.finish(meta())
+        })
+        .collect();
+    let limits = Limits { extra_work: 100_000, ..Limits::default() };
+    let mut library = Library::new();
+    let fill = |library: &mut Library| {
+        (modules.iter())
+            .take_while(|module| {
+                let digests = ModuleDigests::compute(module, &limits).unwrap();
+                library.link(module, &digests, &limits).is_ok()
+            })
+            .count()
+    };
+    let mark = library.mark();
+    let count = fill(&mut library);
+    assert!((2..8).contains(&count), "{count}");
+    library.rollback(mark);
+    assert_eq!(fill(&mut library), count);
 }

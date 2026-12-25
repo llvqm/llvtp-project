@@ -2,8 +2,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use llvtp_ir::{
-    BinderInfo, Constructor, Decl, Expr, Head, InductiveBlock, InductiveType, IrError, LevelId,
-    Library, Limits, Meta, Module, ModuleBuilder, Name, NameId, Recursor, encode,
+    BinderInfo, Constructor, Decl, Expr, ExprId, Head, InductiveBlock, InductiveType, IrError,
+    LevelId, Library, Limits, Meta, Module, ModuleBuilder, ModuleDigests, Name, NameId, Recursor,
+    encode,
 };
 use llvtp_kernel::{
     Backend, Capabilities, CertError, Certificate, CheckOptions, Choice, EnvError, Environment,
@@ -1268,6 +1269,254 @@ fn many_axioms_are_audited_soon() {
     let expected = [COUNT - 2, COUNT - 1]
         .map(|at| format!("`b0` depends on `a{at}`, which is not a permitted axiom"));
     assert_eq!((report.outcome, report.diagnostics), (Outcome::Refused, expected.to_vec()));
+}
+
+/// A type `C` with so many parameters, and in another module a type `T` that is nested in `C`
+/// as often as `uses` says. Each time the last parameter is another function with the result
+/// `T`, and the others are the same. The recursors have only what the audit looks at.
+fn nested_with_parameters(params: u32, uses: u32, is_reflexive: bool) -> Vec<u8> {
+    let anonymous = NameId::ANONYMOUS;
+    let pi = |b: &mut ModuleBuilder, ty, body| {
+        b.expr(Expr::Pi { name: anonymous, info: BinderInfo::Default, ty, body }).unwrap()
+    };
+    let name = |b: &mut ModuleBuilder, prefix, part: &str| {
+        let part = b.string(part).unwrap();
+        b.name(Name::Str(prefix, part)).unwrap()
+    };
+    let constant = |b: &mut ModuleBuilder, name| {
+        let levels = b.levels(&[]).unwrap();
+        b.expr(Expr::Const(name, levels)).unwrap()
+    };
+    let head = |name, ty| Head { name, level_params: Box::new([]), ty };
+    struct Block {
+        name: NameId,
+        ctor: NameId,
+        ctor_type: ExprId,
+        params: u32,
+        fields: u32,
+        /// Type and arguments of the constructors of other types.
+        recursor: (ExprId, u32),
+        is_rec: bool,
+        is_reflexive: bool,
+    }
+    let block = |b: &mut ModuleBuilder, given: Block| {
+        let sort = b.expr(Expr::Sort(LevelId::ZERO)).unwrap();
+        let all: Box<[NameId]> = Box::new([given.name]);
+        let recursors = (0..=given.recursor.1)
+            .map(|at| {
+                let part = if at == 0 { "rec".to_owned() } else { format!("rec_{at}") };
+                Recursor {
+                    head: head(name(b, given.name, &part), given.recursor.0),
+                    num_params: given.params,
+                    num_indices: 0,
+                    num_motives: 0,
+                    num_minors: given.recursor.1 + 1,
+                    rules: Box::new([]),
+                    k: false,
+                    is_unsafe: false,
+                    all: all.clone(),
+                }
+            })
+            .collect();
+        let block = InductiveBlock {
+            types: Box::new([InductiveType {
+                head: head(given.name, sort),
+                num_params: given.params,
+                num_indices: 0,
+                num_nested: given.recursor.1,
+                is_rec: given.is_rec,
+                is_reflexive: given.is_reflexive,
+                is_unsafe: false,
+                all: all.clone(),
+                ctors: Box::new([given.ctor]),
+            }]),
+            ctors: Box::new([Constructor {
+                head: head(given.ctor, given.ctor_type),
+                inductive: given.name,
+                index: 0,
+                num_params: given.params,
+                num_fields: given.fields,
+                is_unsafe: false,
+            }]),
+            recursors,
+        };
+        b.add_decl(Decl::Inductive(Box::new(block))).unwrap();
+    };
+
+    let mut b = ModuleBuilder::new(Limits::default());
+    let own = name(&mut b, anonymous, "C");
+    let ctor = name(&mut b, own, "mk");
+    let sort = b.expr(Expr::Sort(LevelId::ZERO)).unwrap();
+    let result = constant(&mut b, own);
+    // The argument has the last parameter as its type, but with something around it that
+    // the recursor lacks, like `outParam`. So it is not written as a function, and it takes
+    // all uses to find that out.
+    let last = b.expr(Expr::BVar(0)).unwrap();
+    let last = b.expr(Expr::App(sort, last)).unwrap();
+    let mut ctor_type = pi(&mut b, last, result);
+    for _ in 0..params {
+        ctor_type = pi(&mut b, sort, ctor_type);
+    }
+    block(
+        &mut b,
+        Block {
+            name: own,
+            ctor,
+            ctor_type,
+            params,
+            fields: 1,
+            recursor: (sort, 0),
+            is_rec: false,
+            is_reflexive: false,
+        },
+    );
+    let base = b.finish(lean_meta("4.37.0"));
+    let mut library = Library::new();
+    let digests = ModuleDigests::compute(&base, &Limits::default()).unwrap();
+    let id = library.link(&base, &digests, &Limits::default()).unwrap();
+
+    let mut b = ModuleBuilder::new(Limits::default());
+    let container = name(&mut b, anonymous, "C");
+    b.import(container, library.key(id)).unwrap();
+    let make = name(&mut b, container, "mk");
+    b.import(make, library.key(id)).unwrap();
+    let own = name(&mut b, anonymous, "T");
+    let ctor = name(&mut b, own, "mk");
+    let sort = b.expr(Expr::Sort(LevelId::ZERO)).unwrap();
+    let (this, container, make) =
+        (constant(&mut b, own), constant(&mut b, container), constant(&mut b, make));
+    let apply = |b: &mut ModuleBuilder, mut function, count: u32| {
+        for _ in 0..count {
+            function = b.expr(Expr::App(function, sort)).unwrap();
+        }
+        function
+    };
+    // All but the last parameter are shared.
+    let (container, make) = (apply(&mut b, container, params - 1), apply(&mut b, make, params - 1));
+    let (mut ctor_type, mut recursor) = (this, sort);
+    let mut function = this;
+    for _ in 0..uses {
+        function = pi(&mut b, sort, function);
+        let used = b.expr(Expr::App(container, function)).unwrap();
+        ctor_type = pi(&mut b, used, ctor_type);
+        let argument = b.expr(Expr::BVar(0)).unwrap();
+        let made = b.expr(Expr::App(make, function)).unwrap();
+        let made = b.expr(Expr::App(made, argument)).unwrap();
+        // Whatever comes in place of the motive, this is applied to it.
+        let made = b.expr(Expr::App(sort, made)).unwrap();
+        let minor = pi(&mut b, function, made);
+        recursor = pi(&mut b, minor, recursor);
+    }
+    recursor = pi(&mut b, sort, recursor);
+    block(
+        &mut b,
+        Block {
+            name: own,
+            ctor,
+            ctor_type,
+            params: 0,
+            fields: uses,
+            recursor: (recursor, uses),
+            is_rec: true,
+            is_reflexive,
+        },
+    );
+    [encode(&base), encode(&b.finish(lean_meta("4.37.0")))].concat()
+}
+
+/// A type with many parameters can be used many times, and then the audit looks at the
+/// same parameters each time. There is a limit for it.
+#[test]
+fn nesting_in_types_with_many_parameters_is_audited_soon() {
+    let outcome = |params, uses, is_reflexive| {
+        let mut environment = Environment::new(Manifest::lean4(), LoadOptions::default());
+        let modules = nested_with_parameters(params, uses, is_reflexive);
+        environment.load_containers(&modules[..]).unwrap();
+        let start = std::time::Instant::now();
+        let accept = Fake::new(Verdict::Accepted);
+        let outcome = run(&environment, &[&accept], &CheckOptions::default()).outcome;
+        assert!(start.elapsed() < SHORT, "{:?}", start.elapsed());
+        outcome
+    };
+    for (params, uses) in [(1, 1), (200, 20), (2000, 1000)] {
+        assert_eq!(outcome(params, uses, false), Outcome::Accepted, "{params} {uses}");
+        assert_eq!(outcome(params, uses, true), Outcome::Refused, "{params} {uses}");
+    }
+}
+
+/// What the audit remembers about the types of one module counts when the next is read.
+#[test]
+fn audits_respect_the_memory_limit() {
+    const FIELDS: u32 = 50_000;
+    let module = |at: u32, num_params: u32| {
+        let mut b = ModuleBuilder::new(Limits::default());
+        let mut name = |prefix: NameId, part: &str| {
+            let part = b.string(part).unwrap();
+            b.name(Name::Str(prefix, part)).unwrap()
+        };
+        let own = name(NameId::ANONYMOUS, &format!("T{at}"));
+        let (ctor, recursor) = (name(own, "mk"), name(own, "rec"));
+        let sort = b.expr(Expr::Sort(LevelId::ZERO)).unwrap();
+        let levels = b.levels(&[]).unwrap();
+        let mut ty = b.expr(Expr::Const(own, levels)).unwrap();
+        for _ in 0..FIELDS {
+            let (name, info) = (NameId::ANONYMOUS, BinderInfo::Default);
+            ty = b.expr(Expr::Pi { name, info, ty: sort, body: ty }).unwrap();
+        }
+        let head = |name, ty| Head { name, level_params: Box::new([]), ty };
+        let all: Box<[NameId]> = Box::new([own]);
+        let block = InductiveBlock {
+            types: Box::new([InductiveType {
+                head: head(own, sort),
+                num_params,
+                num_indices: 0,
+                num_nested: 0,
+                is_rec: false,
+                is_reflexive: false,
+                is_unsafe: false,
+                all: all.clone(),
+                ctors: Box::new([ctor]),
+            }]),
+            ctors: Box::new([Constructor {
+                head: head(ctor, ty),
+                inductive: own,
+                index: 0,
+                num_params,
+                num_fields: FIELDS - num_params,
+                is_unsafe: false,
+            }]),
+            recursors: Box::new([Recursor {
+                head: head(recursor, sort),
+                num_params,
+                num_indices: 0,
+                num_motives: 1,
+                num_minors: 1,
+                rules: Box::new([]),
+                k: false,
+                is_unsafe: false,
+                all,
+            }]),
+        };
+        b.add_decl(Decl::Inductive(Box::new(block))).unwrap();
+        b.finish(lean_meta("4.37.0"))
+    };
+    let manifest = Manifest::lean4();
+    let mut options = LoadOptions::default();
+    options.limits.memory = 2 * module(0, 1).memory();
+    // Only constructors of types with parameters are remembered.
+    for (num_params, fits) in [(0, true), (1, false)] {
+        let bytes: Vec<u8> = (0..20).flat_map(|at| encode(&module(at, num_params))).collect();
+        let accept = Fake::new(Verdict::Accepted);
+        let backends = |_: &_| Ok::<_, LoadError>(vec![Box::new(accept) as Box<dyn Backend>]);
+        let mut modules = Input::containers(&options, &bytes[..]);
+        let checks = CheckOptions::default();
+        let result =
+            llvtp_kernel::check(&manifest, &options.limits, &mut modules, backends, &checks);
+        match result {
+            Ok(report) => assert!(fits && report.outcome == Outcome::Accepted, "{report:?}"),
+            Err(error) => assert!(!fits && error.to_string().contains("memory >"), "{error}"),
+        }
+    }
 }
 
 /// `llvtp.h` promises that the environment is as before.

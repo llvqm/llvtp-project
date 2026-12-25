@@ -5,7 +5,7 @@ use crate::decl::Decl;
 use crate::digest::{Dep, Digest, ModuleDigests, declarations_digest};
 use crate::error::IrError;
 use crate::layout::len32;
-use crate::limits::{Limits, within};
+use crate::limits::{Limits, within, work_within};
 use crate::module::{DeclKey, Module};
 use crate::term::{DeclId, LinkedId};
 
@@ -29,8 +29,13 @@ pub struct Library {
     theory: Option<(String, u32)>,
     decls: Vec<Linked>,
     constants: HashMap<Digest, LinkedId>,
-    /// Size of all different axiom sets, in bytes.
+    /// Size of all different axiom sets, and of what reports say about axioms, in bytes.
     axiom_bytes: u64,
+    /// See [`set_attached`](Self::set_attached).
+    attached: u64,
+    /// Work for all modules, and entries in their tables; see [`Limits::extra_work`].
+    work: u64,
+    entries: u64,
     open: bool,
     missing: usize,
 }
@@ -43,8 +48,13 @@ pub struct Mark {
     /// Allocated entries of the two tables.
     capacity: (usize, usize),
     axiom_bytes: u64,
+    work: (u64, u64),
     missing: usize,
 }
+
+/// How often the name of an axiom is in memory when a check is reported: in the audit,
+/// in what checkers are told, in the certificate and in its text.
+const NAME_COPIES: u64 = 4;
 
 /// Approximate size of a set that is not shared, in bytes.
 fn set_bytes(set: &[LinkedId]) -> u64 {
@@ -119,7 +129,15 @@ impl Library {
         // A hash table has at least 8 slots for 7 entries.
         let slot = size_of::<(Digest, LinkedId)>() + 1;
         let constants = self.constants.capacity() * slot * 8 / 7;
-        (constants + self.decls.capacity() * size_of::<Linked>()) as u64 + self.axiom_bytes
+        (constants + self.decls.capacity() * size_of::<Linked>()) as u64
+            + self.axiom_bytes
+            + self.attached
+    }
+
+    /// Says how much memory something else holds for the modules so far, such as an audit.
+    /// It counts like the library's own when the next one is linked.
+    pub fn set_attached(&mut self, bytes: u64) {
+        self.attached = bytes;
     }
 
     /// Adds a module. Its imports must be declared by modules added before,
@@ -148,7 +166,7 @@ impl Library {
         for import in module.imports() {
             let found = self.find(&import.key.name);
             for &constant in &import.constants {
-                let wrong = || IrError::ImportMismatch { constant: module.display_name(constant) };
+                let wrong = || IrError::ImportMismatch { constant: module.short_name(constant) };
                 if found.is_some_and(|id| *self.key(id) != import.key) {
                     return Err(wrong());
                 }
@@ -157,7 +175,7 @@ impl Library {
                     return Err(wrong());
                 }
                 if found.is_none() && !self.open {
-                    let constant = module.display_name(constant);
+                    let constant = module.short_name(constant);
                     return Err(IrError::MissingImport { constant });
                 }
             }
@@ -170,17 +188,20 @@ impl Library {
             for head in module.decl(id).heads() {
                 let name = *digests.name(head.name);
                 if self.constants.contains_key(&name) {
-                    let constant = module.display_name(head.name);
+                    let constant = module.short_name(head.name);
                     return Err(IrError::DuplicateConstant { constant });
                 }
                 added.push((name, linked));
             }
         }
-        let (axioms, axiom_bytes) = self.axiom_sets(module, digests, &imports, limits)?;
+        let entries = self.entries + module.entries();
+        let (axioms, work, axiom_bytes) =
+            self.axiom_sets(module, digests, &imports, entries, limits)?;
 
         self.theory.get_or_insert_with(|| (meta.theory.clone(), meta.theory_revision));
         self.missing += imports.iter().filter(|import| import.is_none()).count();
         self.axiom_bytes += axiom_bytes;
+        (self.work, self.entries) = (work, entries);
         self.constants.extend(added);
         self.decls.extend(module.decl_ids().zip(axioms).map(|(id, axioms)| Linked {
             key: DeclKey {
@@ -194,18 +215,22 @@ impl Library {
         Ok(LinkedId(len32(first)))
     }
 
-    /// The axioms that each declaration depends on, and the size of the sets that
-    /// are new.
+    /// The axioms that each declaration depends on, the work for all modules so far, and
+    /// the size of the sets that are new.
     fn axiom_sets(
         &self,
         module: &Module,
         digests: &ModuleDigests,
         imports: &[Option<LinkedId>],
+        entries: u64,
         limits: &Limits,
-    ) -> Result<(Vec<AxiomSet>, u64), IrError> {
+    ) -> Result<(Vec<AxiomSet>, u64, u64), IrError> {
         let first = self.decls.len();
         let empty: AxiomSet = Arc::new([]);
-        let (mut work, mut bytes) = (0u64, 0u64);
+        let mut work = self.work + digests.work;
+        work_within(work, entries, limits)?;
+        let mut bytes = digests.axiom_names * NAME_COPIES;
+        within("memory", self.memory() + bytes, limits.memory)?;
         let mut out: Vec<AxiomSet> = Vec::with_capacity(module.decls().len());
         for id in module.decl_ids() {
             let mut sets: Vec<&AxiomSet> = Vec::new();
@@ -230,7 +255,7 @@ impl Library {
             if sets.len() > 1 || is_axiom {
                 let total: u64 = sets.iter().map(|set| set.len() as u64).sum();
                 work += total * u64::from(sets.len().max(1).ilog2() + 1);
-                within("closure work", work, limits.closure_work)?;
+                work_within(work, entries, limits)?;
                 sets.iter().for_each(|set| union.extend_from_slice(set));
                 // This merges parts that are already in order.
                 union.sort();
@@ -249,7 +274,7 @@ impl Library {
             };
             out.push(set);
         }
-        Ok((out, bytes))
+        Ok((out, work, bytes))
     }
 
     /// The present state, to return to with [`rollback`](Self::rollback).
@@ -259,6 +284,7 @@ impl Library {
             len: self.decls.len(),
             capacity: (self.decls.capacity(), self.constants.capacity()),
             axiom_bytes: self.axiom_bytes,
+            work: (self.work, self.entries),
             missing: self.missing,
         }
     }
@@ -272,6 +298,7 @@ impl Library {
         self.constants.retain(|_, id| id.index() < mark.len);
         self.constants.shrink_to(mark.capacity.1);
         self.axiom_bytes = mark.axiom_bytes;
+        (self.work, self.entries) = mark.work;
         self.theory = mark.theory;
         self.missing = mark.missing;
     }

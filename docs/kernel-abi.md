@@ -20,6 +20,9 @@ library named `llvtp`.
 - Panics do not cross the boundary; they become `LLVTP_E_INTERNAL`. Running out
   of memory still ends the process.
 
+The interface is for Lean 4. Its checkers are `leanchecker`, `llvtp` and `nanoda`, and any
+other name gives `LLVTP_E_UNAVAILABLE`. The drafts for other theories are not part of it.
+
 [v1.symbols](../crates/llvtp-capi/abi/v1.symbols) records all statuses and
 functions. A test compares it with the library and the header.
 

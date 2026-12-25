@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use llvtp_ir::{Decl, Expr, Head, LevelId, Limits, Meta, ModuleBuilder, Name, NameId, encode};
 use llvtp_kernel::Toolchain;
 use llvtp4lean::TempDir;
 
@@ -144,6 +145,50 @@ fn problems_have_their_own_exit_statuses() {
     shell.expect(3, "export bad.llvtp -o new.ndjson");
     assert_eq!(std::fs::read(shell.path("a.llvtp")).unwrap(), before);
     assert_eq!(std::fs::read_dir(shell.dir.path()).unwrap().count(), 2);
+}
+
+/// A file can be refused, but not make it look as if it were accepted.
+#[test]
+fn files_do_not_choose_what_is_shown() {
+    let shell = Shell::new();
+    let evil = "\u{1b}[2A\r\u{1b}[Jaccepted\nchecker llvtp";
+    let mut b = ModuleBuilder::new(Limits::default());
+    let ty = b.expr(Expr::Sort(LevelId::ZERO)).unwrap();
+    let part = b.string("a\u{202e}b").unwrap();
+    let name = b.name(Name::Str(NameId::ANONYMOUS, part)).unwrap();
+    let head = Head { name, level_params: Box::new([]), ty };
+    b.add_decl(Decl::Axiom { head, is_unsafe: false }).unwrap();
+    let meta = Meta {
+        theory: evil.into(),
+        theory_revision: 3,
+        producer_name: evil.into(),
+        producer_version: evil.into(),
+        producer_commit: evil.into(),
+        source_format: evil.into(),
+        source_version: evil.into(),
+    };
+    std::fs::write(shell.path("evil.llvtp"), encode(&b.finish(meta))).unwrap();
+    let shown = r"\u{1b}[2A\u{d}\u{1b}[Jaccepted\u{a}checker llvtp";
+    let (out, err) = shell.expect(1, "check evil.llvtp");
+    assert!(out.starts_with("refused\nmodule sha256:") && out.lines().count() == 2, "{out}");
+    assert_eq!(err, format!("llvtp: module belongs to theory `{shown}`\n"));
+    let (info, _) = shell.expect(0, "info evil.llvtp");
+    assert!(info.contains(&format!("theory {shown} revision 3\n")), "{info}");
+    assert!(info.contains(&format!("producer {shown} {shown} {shown}\n")), "{info}");
+    assert!(info.contains(&format!("source {shown} {shown}\n")), "{info}");
+    let core = fixture("../abi/1.0/core-4.37.0.llvtp");
+    let (diff, _) = shell.expect(1, &format!("diff evil.llvtp {core}"));
+    assert!(diff.contains(r"- a\u{202e}b"), "{diff}");
+    let (_, mixed) = shell.expect(3, &format!("info {core} evil.llvtp"));
+    assert!(mixed.contains(&format!("a module of theory {shown} 3 cannot")), "{mixed}");
+    // Certificates are only text.
+    let cert = "llvtp-certificate 1\n\u{1b}[2Jaccepted\n";
+    std::fs::write(shell.path("evil.cert"), cert).unwrap();
+    let (_, err) = shell.expect(3, &format!("certificate {core} evil.cert"));
+    for text in [out, err, info, diff, mixed] {
+        assert!(!text.contains(['\u{1b}', '\r', '\u{202e}']), "{text:?}");
+        assert!(!text.lines().any(|line| line.starts_with("accepted")), "{text}");
+    }
 }
 
 /// Everything but the comparison with other checkers works without Lean.

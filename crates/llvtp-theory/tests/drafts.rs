@@ -17,7 +17,7 @@ fn reasons(manifest: &Manifest, module: &Module) -> String {
     let options = AuditOptions::default();
     let mut auditor = Auditor::new(manifest, &options);
     auditor.module(module, &digests, &library, first);
-    match auditor.finish() {
+    match auditor.finish(&library) {
         Ok(_) => String::new(),
         Err(all) => all.iter().map(|reason| format!("{reason}\n")).collect(),
     }

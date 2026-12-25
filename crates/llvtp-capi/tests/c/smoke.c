@@ -87,6 +87,9 @@ static void check_arguments(void) {
     CHECK(llvtp_backend_caps_v1(str("llvtp"), &caps) == LLVTP_OK);
     CHECK(caps == (LLVTP_CAP_REPORTS_COUNT | LLVTP_CAP_EXPLAINS_REJECTION));
     CHECK(llvtp_backend_caps_v1(str("other"), &caps) == LLVTP_E_UNAVAILABLE && caps == 0);
+    // Only the program has the drafts of other theories.
+    CHECK(llvtp_backend_caps_v1(str("rocq"), &caps) == LLVTP_E_UNAVAILABLE && caps == 0);
+    CHECK(llvtp_backend_caps_v1(str("agda"), &caps) == LLVTP_E_UNAVAILABLE && caps == 0);
     llvtp_str bad = {NULL, 3};
     CHECK(llvtp_backend_caps_v1(bad, &caps) == LLVTP_E_ARGUMENT);
     CHECK(llvtp_backend_caps_v1(str("\xff"), &caps) == LLVTP_E_ARGUMENT);
@@ -451,6 +454,11 @@ static void check_proofs(llvtp_buf core, llvtp_buf forged, const char *toolchain
     options.flags = 0;
     options.axiom_count = 0;
     options.toolchain = str("0.0.0");
+    CHECK(llvtp_check_v1(env, &options, &report) == LLVTP_E_UNAVAILABLE && report == NULL);
+    options.toolchain = str(toolchain);
+    backends[1] = str("rocq");
+    CHECK(llvtp_check_v1(env, &options, &report) == LLVTP_E_UNAVAILABLE && report == NULL);
+    backends[1] = str("agda");
     CHECK(llvtp_check_v1(env, &options, &report) == LLVTP_E_UNAVAILABLE && report == NULL);
     CHECK(llvtp_env_free_v1(env) == LLVTP_OK);
 

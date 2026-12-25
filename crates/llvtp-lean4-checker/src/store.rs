@@ -14,6 +14,7 @@ use std::sync::Arc;
 use crate::control::{Meter, Result};
 use crate::memo::{Memo, mix};
 use crate::nat::Nat;
+use llvtp_ir::shorten;
 
 macro_rules! handle {
     ($($name:ident)*) => {$(
@@ -463,18 +464,19 @@ impl BaseBuilder {
     }
 }
 
+/// The name for a message, which shows only the end of a long one.
 fn display<'t>(
     name: Name,
     node: impl Fn(Name) -> NameNode,
     text: impl Fn(Text) -> &'t str,
 ) -> String {
-    let mut parts = Vec::new();
-    let mut rest = name;
-    loop {
+    let mut parts: Vec<String> = Vec::new();
+    let (mut rest, mut len) = (name, 0);
+    while len <= 1000 {
         rest = match node(rest) {
             NameNode::Anonymous => break,
             NameNode::Str(prefix, component) => {
-                parts.push(text(component).to_owned());
+                parts.push(shorten(text(component)).into_owned());
                 prefix
             }
             NameNode::Num(prefix, number) => {
@@ -486,9 +488,10 @@ fn display<'t>(
                 break;
             }
         };
+        len += parts.last().map_or(0, String::len) + 1;
     }
     parts.reverse();
-    if parts.is_empty() { "[anonymous]".to_owned() } else { parts.join(".") }
+    if parts.is_empty() { "[anonymous]".to_owned() } else { shorten(&parts.join(".")).into_owned() }
 }
 
 /// Reads an entry of a table that continues another one.

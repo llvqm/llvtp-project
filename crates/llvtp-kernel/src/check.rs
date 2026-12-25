@@ -1,7 +1,7 @@
 use std::fmt;
 use std::time::Duration;
 
-use llvtp_ir::{Digest, IrError, Library, Limits, Meta};
+use llvtp_ir::{Digest, IrError, Library, Limits, Meta, printable_lines};
 use llvtp_lean4_checker::{Loader, Program};
 use llvtp_theory::{AuditOptions, AuditReport, Auditor, Manifest};
 
@@ -128,6 +128,7 @@ pub fn check<'b, E: From<LoadError>>(
     let mut next = Some(first);
     while let Some(Loaded { module, digests, first }) = next {
         auditor.module(&module, &digests, &library, first);
+        library.set_attached(auditor.memory());
         if checkers.is_ok() && auditor.is_clean() {
             export = export.and_then(|mut export| match export.add(&module) {
                 Ok(()) => Ok(export),
@@ -161,10 +162,11 @@ pub fn check<'b, E: From<LoadError>>(
         diagnostics: Vec::new(),
         certificate: None,
     };
-    let audited = match auditor.finish() {
+    let audited = match auditor.finish(&library) {
         Ok(audited) => audited,
         Err(violations) => {
-            report.diagnostics = violations.iter().map(ToString::to_string).collect();
+            let shown = violations.iter().map(|violation| printable_lines(&violation.to_string()));
+            report.diagnostics = shown.collect();
             return Ok(report);
         }
     };
@@ -210,6 +212,8 @@ pub fn check<'b, E: From<LoadError>>(
     };
     for (checker, verdict) in checkers.iter().zip(&verdicts) {
         if let Verdict::Rejected(message) | Verdict::Inconclusive(message) = verdict {
+            // Names from the modules are in there, and not all checkers quote them.
+            let message = printable_lines(message);
             report.diagnostics.push(format!("{} {}: {message}", checker.id, checker.version));
         }
     }

@@ -149,9 +149,12 @@ the search ends.
   a second time after it elaborated the source, but by the same code in the same process.
   A mistake in Agda's rules for conversion, termination or coverage is not noticed by
   anything else.
-- **The exporter**, in step 2. If it left something out, it would do so both times. Agda's
-  reflection cannot list what a module declares, so it exports what it is asked for and all
-  that this needs.
+- **The exporter and the importer**, in step 2. If one of them left something out, it would do
+  so both times. Agda's reflection cannot list what a module declares, so the exporter writes
+  what it is asked for and all that this needs.
+- **Agda as a program.** It runs with the permissions of the user, without a sandbox or a limit
+  for memory, on source that follows from the file. If LLVTP is killed, it goes on until it is
+  done.
 - **The library that comes with Agda.** Step 2 compares its equality with the pin.
 
 The open reports of contradictions in Agda 2.9.0 are about sized types, Cubical Agda and

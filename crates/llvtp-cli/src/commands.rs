@@ -4,7 +4,10 @@ use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Write};
 use std::time::Duration;
 
-use llvtp_ir::{ClosedTerm, Decl, Digest, IrError, Library, LinkedId, Meta, encode_within};
+use llvtp_ir::{
+    ClosedTerm, Decl, Digest, IrError, Library, LinkedId, Meta, encode_within, printable,
+    printable_lines,
+};
 use llvtp_kernel::{
     Backends, CertError, Certificate, CheckOptions, Choice, EnvError, Environment, Files,
     LoadError, LoadOptions, Loaded, Modules, Outcome, Output, Report, TermError, source_emitter,
@@ -267,7 +270,8 @@ fn check(mut args: Args) -> Result<bool> {
                 (true, false) => "permitted by name only",
                 (false, _) => "not permitted, but unused",
             };
-            let (name, digest, uses) = (&axiom.name, axiom.digest, axiom.dependents);
+            let name = printable(&axiom.name);
+            let (digest, uses) = (axiom.digest, axiom.dependents);
             println!("axiom {name} {digest} ({status}; {uses} dependents)");
         }
     }
@@ -338,7 +342,7 @@ fn term(mut args: Args) -> Result<bool> {
         Err(TermError::Environment(error)) => return Err(error.into()),
         Err(error) => {
             println!("{}", if matches!(error, TermError::Wrong(_)) { "no" } else { "no answer" });
-            eprintln!("llvtp: {error}");
+            complain(&error);
             return Ok(false);
         }
     };
@@ -355,9 +359,14 @@ fn term(mut args: Args) -> Result<bool> {
     Ok(true)
 }
 
+/// Shows a message, which may contain text from a file.
+pub fn complain(message: impl Display) {
+    eprintln!("llvtp: {}", printable_lines(&message.to_string()));
+}
+
 fn show_diagnostics(report: &Report) {
     for diagnostic in &report.diagnostics {
-        eprintln!("llvtp: {diagnostic}");
+        complain(diagnostic);
     }
 }
 
@@ -373,10 +382,10 @@ fn certificate(mut args: Args) -> Result<bool> {
     match certificate.validate(&manifest, &mut files)? {
         Ok(()) => println!("{applies}"),
         Err(error @ CertError::NotEnough { .. }) if allow_other_revision => {
-            println!("{applies}\n{error}");
+            println!("{applies}\n{}", printable_lines(&error.to_string()));
         }
         Err(error) => {
-            eprintln!("llvtp: {error}");
+            complain(&error);
             return Ok(false);
         }
     }
@@ -425,10 +434,18 @@ fn info(mut args: Args) -> Result<bool> {
         if names.is_empty() {
             writeln!(out, "module {}", library.digest(0))?;
             for meta in &sources {
-                let (name, version) = (&meta.producer_name, &meta.producer_version);
-                writeln!(out, "theory {} revision {}", meta.theory, meta.theory_revision)?;
-                writeln!(out, "producer {name} {version} {}", meta.producer_commit)?;
-                writeln!(out, "source {} {}", meta.source_format, meta.source_version)?;
+                let [theory, name, version, commit, format, format_version] = [
+                    &meta.theory,
+                    &meta.producer_name,
+                    &meta.producer_version,
+                    &meta.producer_commit,
+                    &meta.source_format,
+                    &meta.source_version,
+                ]
+                .map(|text| printable(text));
+                writeln!(out, "theory {theory} revision {}", meta.theory_revision)?;
+                writeln!(out, "producer {name} {version} {commit}")?;
+                writeln!(out, "source {format} {format_version}")?;
             }
             writeln!(out, "parts {parts}")?;
             writeln!(out, "missing imports {}", library.missing())?;
@@ -444,7 +461,7 @@ fn info(mut args: Args) -> Result<bool> {
                 continue;
             }
             for axiom in library.axioms(*id) {
-                writeln!(out, "  axiom {}", axioms[axiom])?;
+                writeln!(out, "  axiom {}", printable(&axioms[axiom]))?;
             }
         }
         Ok(())
@@ -452,7 +469,7 @@ fn info(mut args: Args) -> Result<bool> {
     show().map_err(failed)?;
     out.flush().map_err(failed)?;
     for (name, _) in names.iter().zip(&found).filter(|(_, found)| found.is_none()) {
-        eprintln!("llvtp: `{name}` is not declared");
+        complain(format_args!("`{name}` is not declared"));
     }
     Ok(found.iter().all(Option::is_some))
 }
@@ -462,12 +479,18 @@ type Declared = BTreeMap<String, [Digest; 2]>;
 
 fn declared(manifest: &Manifest, options: LoadOptions, path: &str) -> Result<Declared> {
     let mut library = Library::open();
+    // Names can share long parts in the file, but not here.
+    let (limit, mut bytes) = (options.limits.memory, 0);
     let mut files = Files::new(manifest, options, [path]);
     let mut declared = Declared::new();
     while let Some(Loaded { module, digests, .. }) = files.next_module(&mut library)? {
         for id in module.decl_ids() {
             let digest = digests.decl(id);
             let name = module.display_name(module.decl(id).name());
+            bytes += name.len() as u64;
+            if bytes > limit {
+                return Err(in_file(path, IrError::Limit { what: "memory", limit }));
+            }
             declared.insert(name, [digest.semantic, digest.semantic_closure]);
         }
     }
@@ -491,12 +514,12 @@ fn diff(mut args: Args) -> Result<bool> {
         for (name, left) in &old {
             let Some(right) = new.get(name) else {
                 counts[0] += 1;
-                writeln!(out, "- {name}")?;
+                writeln!(out, "- {}", printable(name))?;
                 continue;
             };
             if left[0] != right[0] {
                 counts[2] += 1;
-                writeln!(out, "! {name}")?;
+                writeln!(out, "! {}", printable(name))?;
             } else if left[1] != right[1] {
                 counts[3] += 1;
             } else {
@@ -505,7 +528,7 @@ fn diff(mut args: Args) -> Result<bool> {
         }
         for name in new.keys().filter(|name| !old.contains_key(*name)) {
             counts[1] += 1;
-            writeln!(out, "+ {name}")?;
+            writeln!(out, "+ {}", printable(name))?;
         }
         let [removed, added, changed, affected, same] = counts;
         writeln!(out, "{removed} removed, {added} added, {changed} changed")?;

@@ -1,5 +1,7 @@
 use std::fmt;
 
+use crate::text::printable;
+
 /// Everything that can go wrong while building, reading or digesting a module.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -55,9 +57,10 @@ impl fmt::Display for IrError {
                 write!(f, "the module was made for another declaration of `{constant}`")
             }
             Self::MixedTheories { expected, found } => {
+                let (found, expected) = (printable(found), printable(expected));
                 write!(f, "a module of theory {found} cannot be used with modules of {expected}")
             }
-            Self::Invalid { what, detail } => write!(f, "invalid {what}: {detail}"),
+            Self::Invalid { what, detail } => write!(f, "invalid {what}: {}", printable(detail)),
             Self::NotAContainer => write!(f, "not an LLVTP container"),
             Self::UnsupportedVersion { what, found } => write!(f, "unsupported {what}: {found}"),
             Self::UnknownSection { kind } => write!(f, "unknown required section {kind:#x}"),

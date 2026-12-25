@@ -37,7 +37,8 @@ axioms listed as used.*
   whole library.
 - **The producer of the module.** Exports and containers may come from anyone.
 - **The importer.** If it misreads an export, a different module is stored and
-  that one is checked. Compare the statements you care about.
+  that one is checked. Compare the statements you care about. This is different for the
+  [drafts](#drafts-for-rocq-and-agda).
 - **Metadata**, beyond selecting the revision.
 
 ## What it does not say
@@ -52,7 +53,21 @@ axioms listed as used.*
 - That the theory is consistent.
 - Anything about how `leanchecker` and `nanoda` behave on input designed to attack
   them as programs. They run without a sandbox, with the caller's permissions.
-  LLVTP's own checker runs inside the calling process and has no `unsafe` code.
+  LLVTP's own checker runs inside the calling process and has no `unsafe` code. If LLVTP is
+  killed, programs that it started go on until they are done.
+
+## Drafts for Rocq and Agda
+
+For [Rocq](rocq-profile.md#what-to-trust) and [Agda](agda-profile.md#what-to-trust) the claim
+is weaker:
+
+- The answer comes from the prover itself. There is no checker that was written apart from it.
+- The prover checks source that LLVTP writes. To see that it is about the stored proof, the
+  result is exported and imported again and compared. So the answer rests on the exporter
+  **and on the importer**: what both leave out is not noticed.
+- Rocq and Agda were made for source from the user. Here they read source that follows from the
+  file, without a sandbox and without a limit for memory. Only plain names, and terms that
+  LLVTP knows, are written into it.
 
 ## Single terms
 

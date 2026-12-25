@@ -282,14 +282,8 @@ impl Checker<'_> {
         self.store.step()?;
         // Copies of nested types are kept apart by names that no module can
         // have. Lean uses this one and does not accept it in declarations.
-        let reserved = |name| {
-            if self.is_below(name, self.known.nested) {
-                return reject("uses the reserved prefix _nested");
-            }
-            Ok(())
-        };
         if let Node::Const(name, _) | Node::Proj(name, ..) = node {
-            reserved(name)?;
+            self.check_not_reserved(name)?;
         }
         let count = self.store.argument_count(term);
         if count <= block.params as usize
@@ -297,7 +291,7 @@ impl Checker<'_> {
             && block.types.iter().any(|ty| ty.name == name)
         {
             // The parts of this term are not visited, so also its name is not.
-            reserved(name)?;
+            self.check_not_reserved(name)?;
             let arguments = self.store.spine(term).1;
             let are_params = (0..block.params).zip(&arguments).all(|(at, &argument)| {
                 depth > at && self.store.node(argument) == Node::Bound(depth - 1 - at)
@@ -320,17 +314,16 @@ impl Checker<'_> {
         Ok(())
     }
 
-    fn is_below(&self, name: Name, prefix: Name) -> bool {
-        let mut name = name;
-        loop {
-            if name == prefix {
-                return true;
-            }
+    fn check_not_reserved(&mut self, name: Name) -> Result<()> {
+        let (mut name, mut parts) = (name, 0);
+        while name != self.known.nested {
             name = match self.store.name_node(name) {
                 NameNode::Str(parent, _) | NameNode::Num(parent, _) => parent,
-                NameNode::Anonymous | NameNode::Fresh(_) => return false,
+                NameNode::Anonymous | NameNode::Fresh(_) => return self.store.steps(parts),
             };
+            parts += 1;
         }
+        reject("uses the reserved prefix _nested")
     }
 
     /// Removes notes to the elaborator, such as default values, that are

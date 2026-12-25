@@ -48,16 +48,18 @@ Reaching a limit makes a check inconclusive. It is never a rejection.
 | terms made for one declaration | 67 million; universe levels, names, lists, texts and numbers with more than 64 bits count as well, large ones as several terms |
 | size of a computed number | 1 MiB; 128 MiB in Lean |
 | digits of a literal | 262,144 |
+| one name, as it is shown | 1 MiB |
 
 There is no answer after the time is over, not even if one was found.
 
 **The limits are high.** They leave room for Mathlib, and so they do for a file that is
 made to cause work:
 
-- `--timeout` begins with the checker. Reading a module and the
-  [audit](theory-abi.md#audit) come before it. Their time grows with the size of the file,
-  except for finding out what each declaration depends on, which has a limit of about ten
-  seconds for each module.
+- `--timeout` begins with the checker. Reading the modules and the
+  [audit](theory-abi.md#audit) come before it. Their time grows with the size of the files.
+  Declarations share terms and names share text, so to find out what each declaration depends
+  on can take more steps than there are entries. All modules together may take 64 steps for
+  each entry and 268 million more, which is a few seconds. Mathlib needs fewer than 64.
 - 67 million terms or levels take about 5 GB, and up to 8 declarations are checked at the
   same time.
 
