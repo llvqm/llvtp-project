@@ -47,7 +47,8 @@ Options of `check` and `term`:
   --axiom NAME[=DIGEST]              Permit another axiom
   --no-default-axioms                Permit only axioms given with --axiom
   --allow-other-revision             Accept even if no checker implements the
-                                     modules' own theory revision
+                                     modules' own theory revision, or only
+                                     ones with known gaps
   --timeout SECONDS                  Time limit for each checker (default 600)
   --certificate FILE                 Write a certificate if accepted (`check`)
 

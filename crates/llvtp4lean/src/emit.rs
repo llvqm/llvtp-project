@@ -161,6 +161,13 @@ impl<W: Write> Emitter<W> {
             let id = self.level(&ids, level)?;
             ids.levels.push(id);
         }
+        // Lean's exporter writes all universe parameters as levels, and nanoda
+        // cannot read a file that lacks one, even if no term uses it.
+        for head in module.decls().iter().flat_map(Decl::heads) {
+            for &name in &head.level_params {
+                self.level(&ids, Level::Param(name))?;
+            }
+        }
         ids.exprs.reserve_exact(module.exprs().len());
         for &expr in module.exprs() {
             let id = self.expr(module, &ids, expr)?;

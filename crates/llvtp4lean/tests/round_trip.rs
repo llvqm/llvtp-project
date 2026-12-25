@@ -70,6 +70,22 @@ fn exports_survive_storage() {
     }
 }
 
+/// Lean writes a level for every universe parameter, and nanoda relies on that.
+#[test]
+fn unused_universe_parameters_are_written() {
+    let source = r#"{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"8ace68f13a4e75a6379035dc8cb6366221ca8c1d","version":"4.37.0"}}}
+{"in":1,"str":{"pre":0,"str":"a"}}
+{"in":2,"str":{"pre":0,"str":"u"}}
+{"il":1,"param":2}
+{"ie":0,"sort":0}
+{"axiom":{"isUnsafe":false,"levelParams":[2],"name":1,"type":0}}
+"#;
+    let module = read(source).unwrap();
+    let emitted = write(&module);
+    assert_eq!(shape(&emitted), shape(source));
+    assert_eq!(encode(&read(&emitted).unwrap()), encode(&module));
+}
+
 /// However an export is divided, the digests and what checkers see are the same.
 #[test]
 fn division_is_only_packaging() {

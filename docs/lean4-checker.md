@@ -23,6 +23,12 @@ is therefore in both.** What it protects against is mistakes in their implementa
 
 The [differences between revisions](lean4-audit.md) are four switches in `infer.rs`.
 
+In one place it is known to accept more. While Lean checks an inductive type, it
+simplifies universe levels, and if `max` and `imax` are nested several times, it may
+then not recognize that two levels are the same. LLVTP leaves the levels as they are and
+accepts the type. It is a correct one, but Lean rejects it. This was only seen with
+[levels made at random](wrong-proofs.md#where-they-differ).
+
 It compares recursors with those it computes from the types, term by term, and also
 what the module states about a type: the numbers of indices and nested types, and
 whether it is recursive or reflexive. `leanchecker` ignores the latter.
@@ -97,11 +103,13 @@ of Lean's kernel does not find them equal.
   ignores.
 - About 5,400 random inductive types, compared with Lean's kernel: the same verdicts,
   the same recursors, and the same reasons for rejection.
-
+- [Wrong proofs](wrong-proofs.md), made by hand and at random, are compared with
+  `leanchecker` and `nanoda`, and damaged versions of the checker show which of its rules
+  these tests would miss.
 - Universe levels, substitution and arithmetic are compared with models that are
   [proved to be right](verification.md).
 
-The whole libraries were checked and the two random comparisons made once, by hand.
-They are not part of the tests in this repository. The checker was written by Claude,
+The whole libraries were checked and the comparisons of 3,200 exports and 5,400 types
+made once, by hand. They are not part of the tests in this repository. The checker was written by Claude,
 an AI model. Nobody has reviewed it yet, and most of it is
 [not verified](verification.md#what-is-not-modelled).

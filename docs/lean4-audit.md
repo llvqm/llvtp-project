@@ -102,7 +102,12 @@ the two can disagree about correct proofs, in either direction.
 
 Versions 0.4.17 and 0.4.19 ignore the structure name in a projection. They use the
 structure of the term's type instead, so this gives no wrong theorem that we know
-of. They do accept terms that Lean rejects, so their answer alone is
+of.
+
+All three versions accept recursor rules that compute the wrong case, which proves
+[`False`](wrong-proofs.md#a-proof-of-false-that-nanoda-accepts), and universe parameters
+in the type of an inductive type that are not declared. The audit did not find this, but
+the comparison on wrong proofs did. For each of these reasons their answer alone is
 [not enough](theory-abi.md#checkers).
 
 Other changes up to 0.4.31 are stricter checks of recursors and quotient constants,

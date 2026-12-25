@@ -1,0 +1,205 @@
+Attack.Anything: A
+Attack.Boxed.content: A
+Attack.Consumer.consume: A
+Attack.Not': A
+Attack.someNumber: A
+Attack.Member: A
+Attack.Sized.content: A
+Attack.TypeOfRight: A
+Attack.absurd': A
+Attack.accents: R Attack.accents: does not have its type
+Attack.accessible: R Attack.accessible: does not have its type
+Attack.accessible': A
+Attack.all: A
+Attack.allEqual: A
+Attack.decode: A
+Attack.code: A
+Attack.smallV: R Attack.smallV: argument 1 of Attack.decode has a wrong type
+Attack.allSets: R Attack.smallV: argument 1 of Attack.decode has a wrong type
+Attack.argument: R Attack.argument: argument 1 of no01 has a wrong type
+Attack.unknown: A
+Attack.axiomValue: R Attack.axiomValue: does not have its type
+Attack.binder: R Attack.binder: argument 1 of a function has a wrong type
+Attack.cast: R Attack.cast: does not have its type
+Attack.castOfData: R Attack.castOfData: does not have its type
+Attack.characters: R Attack.characters: does not have its type
+Attack.commonDivisor: R Attack.commonDivisor: does not have its type
+Attack.conjunction: R Attack.conjunction: does not have its type
+Attack.cumulative: R Attack.cumulative: does not have its type
+Attack.decision: R Attack.decision: argument 3 of of_decide_eq_true has a wrong type
+Attack.dependentPart: R Attack.dependentPart: field 1 of Exists is not available
+Attack.difference: R Attack.difference: does not have its type
+Attack.disjunction: R Attack.disjunction: does not have its type
+Attack.domainOfFunction: R Attack.domainOfFunction: does not have its type
+Attack.domains: R Attack.domains: does not have its type
+Attack.domainsOfLambda: R Attack.domainsOfLambda: argument 3 of Eq has a wrong type
+Attack.double: R Attack.Double: Attack.Double.mk has a type of its block in a wrong position
+Attack.elimination: R Attack.elimination: argument 3 of Or.rec has a wrong type
+Attack.emptyText: R Attack.emptyText: does not have its type
+Attack.equalWithoutProof: A
+Attack.equality: R Attack.equality: does not have its type
+Attack.etaOfOther: R Attack.etaOfOther: does not have its type
+Attack.etaOfVariable: R Attack.etaOfVariable: does not have its type
+Attack.etaTwice: R Attack.etaTwice: does not have its type
+Attack.never: A
+Attack.number: A
+Attack.numberIsZero: A
+Attack.numberIsOne: R Attack.numberIsOne: does not have its type
+Attack.exchangedNumbers: R Attack.numberIsOne: does not have its type
+Attack.exchangedParts: R Attack.exchangedParts: does not have its type
+Attack.extensionality: R Attack.extensionality: does not have its type
+Attack.first: A
+Attack.functions: R Attack.functions: does not have its type
+Attack.noHidden: R Attack.Hidden: Attack.Hidden.mk has a type of its block in a wrong position
+Attack.hidden: R Attack.Hidden: Attack.Hidden.mk has a type of its block in a wrong position
+Attack.hypotheses: R Attack.hypotheses: argument 1 of a function has a wrong type
+Attack.identity: A
+Attack.impredicative: R Attack.impredicative: does not have its type
+Attack.inIndex: R Attack.InIndex: Attack.InIndex.mk has a type of its block in a wrong position
+Attack.inQuotient: R Attack.InQuotient: Attack.InQuotient.mk has a type of its block in a wrong position
+Attack.irrelevantBoxes: R Attack.irrelevantBoxes: does not have its type
+Attack.irrelevantContent: R Attack.irrelevantContent: does not have its type
+Attack.irrelevantData: R Attack.irrelevantData: does not have its type
+Attack.letMatters: R Attack.letMatters: does not have its type
+Attack.letValue: R Attack.letValue: a local definition does not have the stated type
+Attack.levels: R Attack.levels: argument 3 of Eq has a wrong type
+Attack.liftComputes: A
+Attack.liftOfOther: R Attack.liftOfOther: does not have its type
+Attack.liftOfUnknown: R Attack.liftOfUnknown: does not have its type
+Attack.liftWithoutArgument: A
+Attack.liftWithoutProof: A
+Attack.logarithm: R Attack.logarithm: does not have its type
+Attack.looseVariable: - line 23: `Attack.looseVariable` contains an unbound variable
+Attack.looseVariableInType: - line 27: `Attack.looseVariableInType` contains an unbound variable
+Attack.maximum: R Attack.maximum: does not have its type
+Attack.members: R Attack.members: does not have its type
+Attack.noNegative: R Attack.Negative: Attack.Negative.mk has a type of its block in a wrong position
+Attack.negative: R Attack.Negative: Attack.Negative.mk has a type of its block in a wrong position
+Attack.noNested: R Attack.Nested: a nested type has a type of its block in a wrong position
+Attack.nested: R Attack.Nested: a nested type has a type of its block in a wrong position
+Attack.noMember: A
+Attack.notFunction: R Attack.notFunction: something that is not a function has an argument
+Attack.notProposition: R Attack.notProposition: is a theorem, but its type is not a proposition
+Attack.numberAsText: R Attack.numberAsText: does not have its type
+Attack.proofsAreEqual: A
+Attack.valuesAreEqual: R Attack.valuesAreEqual: does not have its type
+Attack.numbersAreEqual: R Attack.valuesAreEqual: does not have its type
+Attack.part: A
+Attack.partsAreEqual: R Attack.partsAreEqual: does not have its type
+Attack.oneProof: R Attack.partsAreEqual: does not have its type
+Attack.secret: A
+Attack.opaqueValue: R Attack.opaqueValue: does not have its type
+Attack.order: R Attack.order: does not have its type
+Attack.otherSide: R Attack.otherSide: does not have its type
+Attack.parity: R Attack.parity: does not have its type
+Attack.partOfFunction: R Attack.partOfFunction: field 0 of And is not available
+Attack.partOfNumber: R Attack.partOfNumber: field 0 of Nat is not available
+Attack.partOfOther: R Attack.partOfOther: field 0 of Prod is not available
+Attack.some0: A
+Attack.some1: A
+Attack.partOfProof: R Attack.partOfProof: field 0 of Exists is not available
+Attack.partOfUnion: R Attack.partOfUnion: field 0 of Or is not available
+Attack.partTooFar: R Attack.partTooFar: field 2 of Prod is not available
+Attack.product: R Attack.product: does not have its type
+Attack.proofsOfOthers: R Attack.proofsOfOthers: does not have its type
+Attack.propositionAsType: R Attack.propositionAsType: does not have its type
+Attack.propositions: R Attack.propositions: does not have its type
+Attack.propositions': R Attack.propositions': does not have its type
+Attack.quotient: R Attack.quotient: argument 5 of Quot.lift has a wrong type
+Attack.quotientByZero: R Attack.quotientByZero: does not have its type
+Attack.recursion: R Attack.recursion: does not have its type
+Attack.recursionOnLarge: R Attack.recursionOnLarge: does not have its type
+Attack.recursiveStructure: R Attack.recursiveStructure: does not have its type
+Attack.remainderByZero: R Attack.remainderByZero: does not have its type
+Attack.resultOfFunction: R Attack.resultOfFunction: does not have its type
+Attack.second: A
+Attack.setOfAllSets: R Attack.smallV: argument 1 of Attack.decode has a wrong type
+Attack.shiftLeft: R Attack.shiftLeft: does not have its type
+Attack.shiftRight: R Attack.shiftRight: does not have its type
+Attack.statementOfPart: R Attack.statementOfPart: does not have its type
+Attack.structureWithIndex: R Attack.structureWithIndex: does not have its type
+Attack.successor: R Attack.successor: does not have its type
+Attack.sum: R Attack.sum: does not have its type
+Attack.sumWithUnknown: R Attack.sumWithUnknown: does not have its type
+Attack.symmetry: R Attack.symmetry: does not have its type
+Attack.textAsNumber: R Attack.textAsNumber: does not have its type
+Attack.texts: R Attack.texts: does not have its type
+Attack.truthValues: R Attack.truthValues: argument 1 of noTF has a wrong type
+Attack.twoCases: R Attack.twoCases: does not have its type
+Attack.twoTwos: R Attack.twoTwos: argument 6 of congrArg has a wrong type
+Attack.twoWithoutCases: A
+Attack.typeInType: R Attack.typeInType: does not have its type
+Attack.typeIsValue: R Attack.typeIsValue: a type is expected
+Attack.unitWithIndex: R Attack.unitWithIndex: does not have its type
+Attack.universes: R Attack.universes: argument 3 of Eq has a wrong type
+Attack.unknownCase: R Attack.unknownCase: does not have its type
+Attack.unknownSummand: R Attack.unknownSummand: does not have its type
+Attack.unusedArgument: R Attack.unusedArgument: argument 1 of a function has a wrong type
+Attack.unusedDomain: R Attack.unusedDomain: a type is expected
+Attack.unusedInType: R Attack.unusedInType: argument 1 of a function has a wrong type
+Attack.unusedLet: R Attack.unusedLet: a local definition does not have the stated type
+Attack.unusedLetType: R Attack.unusedLetType: a type is expected
+Attack.useOfIdentity: A
+Attack.useOfUnit: A
+Attack.value: R Attack.value: does not have its type
+Attack.variables: R Attack.variables: does not have its type
+Attack.wordSize: R Attack.wordSize: does not have its type
+Attack.wrongCase: R Attack.wrongCase: does not have its type
+Attack.wrongPart: R Attack.wrongPart: does not have its type
+Attack.zeroIsOne: R Attack.zeroIsOne: argument 1 of no01 has a wrong type
+Attack.zeroToZero: R Attack.zeroToZero: does not have its type
+proof by itself: - line 21: `Attack.second` uses `Attack.second`, which is not declared before it
+proofs by each other: - line 22: `Attack.second` uses `Attack.first`, which is not declared before it
+two proofs with one name: - line 29: `Attack.first` is declared twice
+second meaning of a name: - line 38: `Attack.first` is declared twice
+wrong value of an opaque constant: R Attack.value: does not have its type
+proof with something unsafe: R Attack.first: is unsafe or partial
+proof with something partial: R Attack.first: is unsafe or partial
+undeclared universe parameter: R Attack.identity: unknown universe parameter u
+undeclared universe parameter of a constant: R Attack.useOfUnit: unknown universe parameter level
+type with an undeclared universe parameter: R Attack.Code: unknown universe parameter level
+empty type in an undeclared universe: R False: unknown universe parameter level
+universe parameter declared twice: - line 15: invalid declaration: repeated universe parameter in definition
+too few universe levels: R Attack.useOfIdentity: Attack.identity has a wrong number of universe levels
+proposition with two different proofs: R Attack.Two: Attack.Two.rec is not the recursor that follows from the types
+proposition with content: R Attack.Boxed: Attack.Boxed.rec is not the recursor that follows from the types
+too small universe: R Attack.Large: Attack.Large.mk has a field in a universe that is too large
+proposition in a block of types: R Attack.Here: has types in different universes
+block of propositions with content: R Attack.Here: Attack.Here.rec is not the recursor that follows from the types
+block in two universes: R Attack.Here: has types in different universes
+block with two kinds of parameters: R Attack.Left: has types with different parameters
+block with a constructor in the wrong place: R Attack.Here: Attack.There.a does not construct its type
+type in its own index: R Attack.Indexed: Attack.Indexed.mk does not construct its type
+parameter that is not there: R Attack.Two: mentions one of its types with other parameters or levels
+parameter of an empty type that is not there: R False: has a type or constructor with too few parameters
+type with another parameter inside: R Attack.Shifted: mentions one of its types with other parameters or levels
+type that is not one: R Attack.Two: a type is expected
+constructor of another type: R Attack.Tree: Attack.Tree.leaf does not construct its type
+constructor with a known name: - line 75: invalid declaration: inconsistent constructors in inductive
+computation with exchanged cases: R Attack.Two: Attack.Two.rec is not the recursor that follows from the types
+computation with exchanged constructors: R Attack.Two: Attack.Two.rec is not the recursor that follows from the types
+proof that computes the wrong case: R Or: Or.rec is not the recursor that follows from the types
+computation without a case: R Attack.Two: Attack.Two.rec is not the recursor that follows from the types
+recursor without cases: R Attack.Two: Attack.Two.rec is not the recursor that follows from the types
+recursor that ignores data: R Attack.Single: Attack.Single.rec is not the recursor that follows from the types
+recursive type that denies it: R Attack.Chain: has wrong properties recorded for its type
+type that hides an index: R Attack.Single: has wrong properties recorded for its type
+constructor that hides a field: R Attack.Boxed: does not have the parts that belong to its types
+index that is a parameter: R Attack.Single: mentions one of its types with other parameters or levels
+type over another type of its block: R Attack.Base: uses something that is not declared before
+constructor with an equal level: R Attack.Param: mentions one of its types with other parameters or levels
+nested type with a local parameter: R Attack.Local: has a nested type whose parameters depend on local variables
+nested type with a wrong parameter: R Attack.Local: argument 2 of Attack.Sized has a wrong type
+nested recursor with another name: - line 172: `Attack.Rose` uses `Attack.Rose.rec_1`, which is not declared before it
+nested recursor that hides a field: R Attack.Rose: Attack.Rose.rec_1 is not the recursor that follows from the types
+quotient of an ordinary type: R Quot.lift: needs Quot
+quotient with an ordinary constructor: R Quot.ind: needs Quot.mk
+computation with an ordinary constructor: R Attack.liftComputes: does not have its type
+computation with an ordinary function: R Attack.liftComputes: does not have its type
+quotient with exchanged universes: R Quot.lift: does not have the required type
+quotient without a condition: R Quot.lift: does not have the required type
+quotient with exchanged constants: R Quot.lift: is not the quotient constant that it claims to be
+equality of everything: R Eq: does not have the parts that belong to its types
+quotient with another equality: R Quot.lift: needs the usual definition of Eq
+two declarations in one: - line 27: record with two payloads at line 1 column 126
+reserved name: R _nested.Rose: uses the reserved prefix _nested

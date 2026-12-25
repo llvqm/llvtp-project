@@ -26,7 +26,8 @@ Since ABI 1.0:
   certificates contain it.
 - Numbers are not reused. `lean4` 2 was used in drafts and does not exist.
 - A checker version stays in the manifest with its revisions, so certificates that name
-  it can still be validated. If it is not to be believed any more, it is revoked.
+  it can still be validated. Gaps that are found later are added. If its answer is of no
+  use any more, not even next to another checker, it is revoked.
 - If an audit turns out to be wrong, the releases get new numbers and the checkers
   are revoked for the old one. Modules have to be imported again. Their
   declarations keep their digests, only the module digest changes.
@@ -105,13 +106,19 @@ All given checkers have to accept, and at least one of them has to *implement* t
 modules' revision: it follows its rules and has no known gap. More checkers can only
 make the result stricter, so they may follow other revisions.
 
-A **gap** is something that a checker accepts although the reference implementation
-does not. The manifest lists the known ones. A gap that lets a false statement
-through is not listed but leads to a [revocation](#revocation).
+A **gap** is something that a checker accepts although the rules of the revision forbid
+it. The manifest lists the known ones. Some do no harm, others let a false statement
+through. In both cases the checker is not enough alone, but its answer is still worth
+something next to a checker without gaps: it can only make the result stricter.
 
-A request can accept modules without a checker of their own revision. The result is
-then a statement about the revisions of the checkers, which the certificate names,
-and the release that wrote the modules may reject them.
+It is not a gap if a checker recognizes two equal terms or levels as equal where the
+reference implementation overlooks it. [LLVTP's own checker](lean4-checker.md#how-it-follows-lean)
+and nanoda both do that in some cases.
+
+A request can accept modules without a checker that implements their revision. The result
+is then a statement about the rules of the checkers' revisions, which the certificate
+names, **apart from their gaps**. The release that wrote the modules may reject them, and
+if the only checker is one with a harmful gap, they may be wrong.
 
 ## Outcomes
 
@@ -151,6 +158,14 @@ write one. Use it to avoid repeating your own checks.
 
 ## Revocation
 
-If a checker turns out to be unsound, a `revoked` entry makes LLVTP refuse to run
-it for that revision and stop honouring certificates that name it. Modules
-remain readable, and can be checked again with another checker.
+A `revoked` entry makes LLVTP refuse to run a checker for a revision, even next to
+others, and stop honouring all certificates that name it. Modules remain readable, and can
+be checked again with another checker.
+
+That also hits certificates of modules that an unaffected checker accepted as well. A
+checker that accepts false statements can therefore get a gap instead, as long as it is
+useful next to others. This was decided for nanoda 0.4.17, 0.4.19 and 0.4.31, which accept
+[a proof of `False`](wrong-proofs.md#a-proof-of-false-that-nanoda-accepts). LLVTP 0.1.0 let
+version 0.4.31 stand alone for revision 1. **A certificate from then that names no other checker
+still applies**, but `llvtp certificate` says that none of its checkers implements the
+revision. Check such modules again.

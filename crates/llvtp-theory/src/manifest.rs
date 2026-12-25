@@ -43,9 +43,8 @@ pub struct Checker {
     pub id: String,
     pub version: String,
     pub revisions: Vec<u32>,
-    /// What it accepts although the reference implementation of those
-    /// revisions does not. With such a gap, it is only good as a second
-    /// opinion. Gaps that would make a wrong proof pass call for a revocation.
+    /// What it accepts although the rules of those revisions forbid it. With
+    /// such a gap, it is only good as a second opinion.
     pub gaps: Vec<String>,
 }
 

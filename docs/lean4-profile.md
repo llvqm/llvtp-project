@@ -2,13 +2,12 @@
 
 | Lean | Revision | `leanchecker` | Bundled `nanoda` | Revision of `nanoda` |
 |---|---|---|---|---|
-| 4.35.0 | 1 | implements it | 0.4.19 | 1, with a gap |
-| 4.36.0 | 1 | implements it | 0.4.17 | 1, with a gap |
-| 4.37.0 | 3 | implements it | 0.4.31 | 1 |
+| 4.35.0 | 1 | implements it | 0.4.19 | 1, with gaps |
+| 4.36.0 | 1 | implements it | 0.4.17 | 1, with gaps |
+| 4.37.0 | 3 | implements it | 0.4.31 | 1, with gaps |
 
-The [audit](lean4-audit.md) explains the revisions and the gap. `nanoda` alone is
-enough only for modules of revision 1 and only in version 0.4.31. Next to another
-checker, every version counts. [LLVTP's own checker](lean4-checker.md), named `llvtp`,
+The [audit](lean4-audit.md) explains the revisions and the gaps. `nanoda` alone is never
+enough. Next to another checker, every version counts. [LLVTP's own checker](lean4-checker.md), named `llvtp`,
 implements both revisions.
 
 Other releases, including 4.37.1, are not known to LLVTP. Their exports are refused.
@@ -125,7 +124,9 @@ Lean's libraries.
 **nanoda** is an independent implementation. It checks axioms by name only and
 has the same gap for built-in constants. It reports how many constants it checked,
 which must equal the number in the module. It panics on incorrect declarations, so
-a bug in nanoda looks like a rejection.
+a bug in nanoda looks like a rejection. All versions that come with the supported
+releases accept [a proof of `False`](wrong-proofs.md#a-proof-of-false-that-nanoda-accepts),
+so it is not enough alone.
 
 nanoda 0.4.19, which comes with Lean 4.35.0, does not finish with
 `Std.Time.Week.Offset.ofMilliseconds`, even in Lean's own export of only that
@@ -134,7 +135,7 @@ Version 0.4.31 accepts it at once and implements revision 1 as well, so it can b
 in a second run:
 
 ```bash
-llvtp check Init.llvtp Std.llvtp Lean.llvtp --backend nanoda --toolchain 4.37.0
+llvtp check Init.llvtp Std.llvtp Lean.llvtp --backend llvtp --backend nanoda --toolchain 4.37.0
 ```
 
 The files `tests/fixtures/forged-*.ndjson` demonstrate the gaps. All checkers

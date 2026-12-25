@@ -47,6 +47,7 @@ Terms and declarations that only one theory has, such as Rocq's `fix` and
 | `llvtp-kernel` | checkers, combination of their answers, certificates, questions about terms |
 | `llvtp-capi` | C interface; the only crate with `unsafe` code |
 | `llvtp-cli` | the `llvtp` program |
+| `llvtp-adversary` | makes [wrong proofs](wrong-proofs.md) and compares checkers; only for tests |
 
 [verification](../verification) has [proofs in Lean](verification.md) about parts of the
 type checker. They are not needed to build or use LLVTP.

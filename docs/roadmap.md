@@ -17,6 +17,16 @@ them was released. The release is what the tag `v0.1.0` names.
 Certificates of the checker `llvtp` from before the release are not valid any more,
 because the manifest only lists released versions. Check the module again.
 
+## 0.1.1
+
+- The three checkers were compared on [wrong proofs](wrong-proofs.md), and the tests
+  repeat a part of it.
+- nanoda is not enough alone any more, because it accepts [a proof of
+  `False`](wrong-proofs.md#a-proof-of-false-that-nanoda-accepts).
+- A declaration with an unused universe parameter is written so that nanoda can read it.
+
+The ABIs, digests and certificates are those of 0.1.0.
+
 ## Later
 
 | Version | Goal |

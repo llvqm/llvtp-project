@@ -227,9 +227,9 @@ fn qualify_all(
     if !decisive && !options.allow_other_revision {
         let CertifiedChecker { id, version, revision: followed } = first;
         let known = manifest.checker(id, version, *followed);
-        let reason = match known.and_then(|checker| checker.gaps.first()) {
-            Some(gap) if *followed == revision => {
-                format!("is not enough alone, as it accepts {gap}")
+        let reason = match known {
+            Some(checker) if *followed == revision => {
+                format!("is not enough alone, as it accepts {}", checker.gaps.join(" and "))
             }
             _ => format!("follows {} revision {followed}, not {revision}", manifest.theory),
         };

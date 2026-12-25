@@ -233,7 +233,8 @@ fn a_checker_must_implement_the_revision() {
     let relaxed = CheckOptions { allow_other_revision: true, ..CheckOptions::default() };
     let lean = Fake::new(Verdict::Accepted);
     let nanoda = |version| Fake::of("nanoda", version, Verdict::Accepted);
-    let (with_gap, without) = (nanoda("0.4.19"), nanoda("0.4.31"));
+    let without = Fake::of("leanchecker", "4.35.0+eb6cafb7290e", Verdict::Accepted);
+    let with_gaps = ["0.4.17", "0.4.19", "0.4.31"].map(nanoda);
 
     // One checker of the modules' own revision is enough, in any position.
     assert_eq!(run(&old, &[&without], &strict).outcome, Outcome::Accepted);
@@ -244,18 +245,26 @@ fn a_checker_must_implement_the_revision() {
         assert!(revisions.any(|revision| revision == 1));
     }
     // Neither another revision nor one with a known gap is.
-    for (environment, backend, reason) in [
+    let mut cases = vec![
         (&old, &lean, "follows lean4 revision 3, not 1"),
         (&new, &without, "follows lean4 revision 1, not 3"),
-        (&old, &with_gap, "it accepts projections that name another structure"),
-    ] {
+    ];
+    for nanoda in &with_gaps {
+        cases.push((&old, nanoda, "it accepts recursor rules that compute the wrong case"));
+    }
+    for (environment, backend, reason) in cases {
+        let calls = backend.calls.load(Ordering::Relaxed);
         let report = run(environment, &[backend], &strict);
         assert_eq!(report.outcome, Outcome::Unsupported);
         assert!(report.diagnostics[0].contains(reason), "{:?}", report.diagnostics);
-        assert_eq!(backend.calls.load(Ordering::Relaxed) > 0, backend.version != "0.4.19");
+        assert_eq!(backend.calls.load(Ordering::Relaxed), calls, "it was asked");
         let certificate = run(environment, &[backend], &relaxed).certificate.unwrap();
         assert!(!certificate.covers_own_revision(environment.manifest()));
         assert_eq!(environment.validate(&certificate).unwrap(), Ok(()));
+    }
+    // Next to another checker, one with a gap is useful.
+    for nanoda in &with_gaps {
+        assert_eq!(run(&old, &[nanoda, &without], &strict).outcome, Outcome::Accepted);
     }
     // An unknown one never counts, not even next to others.
     let unknown = nanoda("9");
@@ -486,8 +495,8 @@ fn checkers_follow_their_revisions() {
                         let third_applies =
                             follows(3).is_some() && (own == 3 || follows(1).is_none());
                         let mut expected = if third_applies { *third } else { *first };
-                        let gaps = follows(1).map_or(0, |checker| checker.gaps.len());
-                        expected |= *name == "another structure" && gaps > 0;
+                        let gap = |gap: &String| gap.ends_with(name);
+                        expected |= follows(1).is_some_and(|checker| checker.gaps.iter().any(gap));
                         let report = run(&environment, &[backend], relaxed);
                         let outcome = if expected { Outcome::Accepted } else { Outcome::Rejected };
                         assert_eq!(report.outcome, outcome, "{name}: {id} {found}");

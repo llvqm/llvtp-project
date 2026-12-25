@@ -2,8 +2,9 @@
 #
 # A revision is what a release of Lean's kernel accepts, resource limits aside.
 # Releases share one only if an audit found no difference in their kernels; see
-# docs/lean4-audit.md. Entries are never changed once LLVTP was released with
-# them, and numbers are never reused. Revision 2 was Lean 4.36.0 in drafts.
+# docs/lean4-audit.md. Once LLVTP was released with an entry, it is only changed
+# to add gaps of a checker that were found later. Numbers are never reused.
+# Revision 2 was Lean 4.36.0 in drafts.
 schema = 1
 theory = "lean4"
 terms = ["bvar", "sort", "const", "app", "lam", "pi", "let", "nat_lit", "str_lit", "proj"]
@@ -56,30 +57,37 @@ revisions = [3]
 gaps = []
 
 # These come with Lean 4.36.0, 4.35.0 and 4.37.0, in this order. The last one
-# still follows the rules of revision 1.
+# still follows the rules of revision 1. The first gap of each lets a proof of
+# `False` through; see docs/wrong-proofs.md.
 [[checker]]
 id = "nanoda"
 version = "0.4.17"
 revisions = [1]
-gaps = ["projections that name another structure"]
+gaps = ["recursor rules that compute the wrong case", "undeclared universe parameters in the type of an inductive type", "projections that name another structure"]
 
 [[checker]]
 id = "nanoda"
 version = "0.4.19"
 revisions = [1]
-gaps = ["projections that name another structure"]
+gaps = ["recursor rules that compute the wrong case", "undeclared universe parameters in the type of an inductive type", "projections that name another structure"]
 
 [[checker]]
 id = "nanoda"
 version = "0.4.31"
 revisions = [1]
-gaps = []
+gaps = ["recursor rules that compute the wrong case", "undeclared universe parameters in the type of an inductive type"]
 
 # The checker in crates/llvtp-lean4-checker, which knows the rules of every
 # revision. Its version is that of LLVTP.
 [[checker]]
 id = "llvtp"
 version = "0.1.0"
+revisions = [1, 3]
+gaps = []
+
+[[checker]]
+id = "llvtp"
+version = "0.1.1"
 revisions = [1, 3]
 gaps = []
 

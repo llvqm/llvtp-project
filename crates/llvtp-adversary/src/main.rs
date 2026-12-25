@@ -1,0 +1,221 @@
+//! Compares checkers on many wrong proofs.
+#![forbid(unsafe_code)]
+
+use std::collections::{BTreeMap, HashMap};
+use std::process::ExitCode;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+
+use llvtp_adversary::judge::{Answer, Others, STACK, difference, llvtp, modules};
+use llvtp_adversary::source::Source;
+use llvtp_adversary::{KINDS, Kind, case};
+use llvtp_kernel::{LeanChecker, Nanoda, Toolchain};
+use llvtp_theory::Manifest;
+
+const USAGE: &str = "\
+Usage: llvtp-adversary EXPORT... [OPTIONS]
+
+Makes wrong proofs from correct exports, compares what LLVTP's checker,
+leanchecker and nanoda say about them, and lists the differences.
+
+  --kind damage|programs|universes   What to make; may be repeated (default all)
+  --count N                          Number of cases (default 1000)
+  --seed N                           Start of the random numbers (default 1)
+  --revision N                       Rules to compare: 1 or 3 (default 3)
+  --lean VERSION                     Release with leanchecker (default 4.36.0
+                                     for revision 1 and 4.37.0 for 3)
+  --nanoda VERSION                   Release with nanoda (default 4.37.0)
+  --alone                            Ask only LLVTP's checker
+  --jobs N                           Cases at the same time (default 8)
+  --all                              Show known differences as well
+  --save DIR                         Write the files that are shown
+  --case N                           Print one case and end
+
+Exit status: 0 no unexpected difference, 1 unexpected differences, 2 usage error.
+";
+
+struct Args {
+    exports: Vec<String>,
+    kinds: Vec<Kind>,
+    count: u64,
+    seed: u64,
+    revision: u32,
+    lean: Option<String>,
+    nanoda: String,
+    alone: bool,
+    all: bool,
+    jobs: usize,
+    save: Option<String>,
+    case: Option<u64>,
+}
+
+fn parse() -> Option<Args> {
+    let mut args = Args {
+        exports: vec![],
+        kinds: vec![],
+        count: 1000,
+        seed: 1,
+        revision: 3,
+        lean: None,
+        nanoda: "4.37.0".into(),
+        alone: false,
+        all: false,
+        jobs: 8,
+        save: None,
+        case: None,
+    };
+    let mut words = std::env::args().skip(1);
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--kind" => {
+                let name = words.next()?;
+                args.kinds.push(KINDS.iter().find(|(_, other)| *other == name)?.0);
+            }
+            "--count" => args.count = words.next()?.parse().ok()?,
+            "--seed" => args.seed = words.next()?.parse().ok()?,
+            "--revision" => args.revision = words.next()?.parse().ok()?,
+            "--lean" => args.lean = Some(words.next()?),
+            "--nanoda" => args.nanoda = words.next()?,
+            "--alone" => args.alone = true,
+            "--all" => args.all = true,
+            "--jobs" => args.jobs = words.next()?.parse().ok()?,
+            "--save" => args.save = Some(words.next()?),
+            "--case" => args.case = Some(words.next()?.parse().ok()?),
+            _ if word.starts_with('-') => return None,
+            _ => args.exports.push(word),
+        }
+    }
+    if args.kinds.is_empty() {
+        args.kinds = KINDS.map(|(kind, _)| kind).to_vec();
+    }
+    (!args.exports.is_empty()).then_some(args)
+}
+
+/// The reason without names and numbers.
+fn pattern(reason: &str) -> String {
+    let reason = reason.split_once(": ").map_or(reason, |(_, reason)| reason);
+    let words = reason.split(' ').map(|word| {
+        let own = word.contains(|c: char| c == '.' || c == '_' || c.is_ascii_digit());
+        if own || word.starts_with(char::is_uppercase) { "…" } else { word }
+    });
+    words.collect::<Vec<_>>().join(" ")
+}
+
+#[derive(Default)]
+struct Totals {
+    /// How often LLVTP, Lean and nanoda gave which answers, by kind.
+    answers: BTreeMap<(&'static str, bool, String), usize>,
+    reasons: BTreeMap<String, usize>,
+    /// The cases with a difference, by whether it is unexpected, what it is and
+    /// what was changed.
+    differences: BTreeMap<(bool, &'static str, String), Vec<u64>>,
+    unexpected: usize,
+}
+
+fn main() -> ExitCode {
+    let Some(args) = parse() else {
+        eprint!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    let sources: Vec<Source> = (args.exports.iter())
+        .map(|path| match std::fs::read_to_string(path) {
+            Ok(text) => Source::new(&text),
+            Err(error) => panic!("{path}: {error}"),
+        })
+        .collect();
+    let make = |number: u64| {
+        let kind = args.kinds[number as usize % args.kinds.len()];
+        let source = &sources[number as usize / args.kinds.len() % sources.len()];
+        (kind, case(source, kind, args.seed, number))
+    };
+    if let Some(number) = args.case {
+        print!("{}", make(number).1.export);
+        return ExitCode::SUCCESS;
+    }
+    let others = (!args.alone).then(|| {
+        let usual = if args.revision == 1 { "4.36.0" } else { "4.37.0" };
+        let find = |version: &str| Toolchain::find(version).unwrap_or_else(|e| panic!("{e}"));
+        Others {
+            lean: LeanChecker::new(find(args.lean.as_deref().unwrap_or(usual))).unwrap(),
+            nanoda: Nanoda::new(find(&args.nanoda)).unwrap(),
+        }
+    });
+    let manifest = Manifest::lean4();
+    let (next, totals) = (AtomicU64::new(0), Mutex::new(Totals::default()));
+    let start = Instant::now();
+    let names: HashMap<usize, &str> =
+        KINDS.iter().map(|(kind, name)| (*kind as usize, *name)).collect();
+
+    let work = || loop {
+        let number = next.fetch_add(1, Ordering::Relaxed);
+        if number >= args.count {
+            break;
+        }
+        let (kind, case) = make(number);
+        let answers = match modules(&manifest, &case.export) {
+            Ok(modules) => {
+                let own = llvtp(&modules, args.revision);
+                let [lean, nanoda] = match &others {
+                    Some(others) => others.ask(&modules),
+                    None => [own.clone(), own.clone()],
+                };
+                [own, lean, nanoda]
+            }
+            Err(error) => [(); 3].map(|()| Answer::Unreadable(error.clone())),
+        };
+        let letters: String = answers.iter().map(Answer::letter).collect();
+        let name = names[&(kind as usize)];
+        let mut totals = totals.lock().unwrap();
+        *totals.answers.entry((name, case.wrong, letters.clone())).or_default() += 1;
+        if matches!(answers[0], Answer::Rejected(_)) {
+            *totals.reasons.entry(pattern(answers[0].reason())).or_default() += 1;
+        }
+        let Some((note, known)) = difference(case.wrong, &answers) else { continue };
+        let place = case.what.split_once(": ").map_or(&*case.what, |(_, place)| place);
+        let examples = totals.differences.entry((!known, note, place.to_owned())).or_default();
+        examples.push(number);
+        totals.unexpected += usize::from(!known);
+        if known && !args.all {
+            continue;
+        }
+        println!("{note}: {letters} case {number}, {}", case.what);
+        for (name, answer) in ["llvtp", "lean", "nanoda"].iter().zip(&answers) {
+            let reason: String = answer.reason().chars().take(300).collect();
+            println!("    {name}: {} {}", answer.letter(), reason.replace('\n', " "));
+        }
+        if let Some(dir) = &args.save {
+            std::fs::create_dir_all(dir).unwrap();
+            let path = format!("{dir}/{}-{}-{number}.ndjson", args.revision, args.seed);
+            std::fs::write(path, &case.export).unwrap();
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..args.jobs {
+            let builder = std::thread::Builder::new().stack_size(STACK);
+            builder.spawn_scoped(scope, work).unwrap();
+        }
+    });
+
+    let totals = totals.into_inner().unwrap();
+    println!("\nanswers of llvtp, lean and nanoda (A accepted, R rejected, - unreadable, ? none):");
+    for ((kind, wrong, letters), count) in &totals.answers {
+        let wrong = if *wrong { "certainly wrong" } else { "" };
+        println!("{count:8} {letters:4} {kind} {wrong}");
+    }
+    println!("\nreasons of llvtp:");
+    for (reason, count) in &totals.reasons {
+        println!("{count:8} {reason}");
+    }
+    println!("\ndifferences:");
+    for ((unexpected, note, place), cases) in &totals.differences {
+        let mark = if *unexpected { "!" } else { " " };
+        println!("{:8} {mark} {note}: {place}, such as case {}", cases.len(), cases[0]);
+    }
+    let seconds = start.elapsed().as_secs_f64();
+    println!(
+        "\n{} cases, {} unexpected differences, {seconds:.0} s",
+        args.count, totals.unexpected
+    );
+    if totals.unexpected == 0 { ExitCode::SUCCESS } else { ExitCode::from(1) }
+}
