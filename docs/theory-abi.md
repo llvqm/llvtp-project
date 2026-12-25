@@ -25,6 +25,8 @@ Since ABI 1.0:
 - A release keeps its revision, and a number keeps its meaning. Module digests and
   certificates contain it.
 - Numbers are not reused. `lean4` 2 was used in drafts and does not exist.
+- A checker version stays in the manifest with its revisions, so certificates that name
+  it can still be validated. If it is not to be believed any more, it is revoked.
 - If an audit turns out to be wrong, the releases get new numbers and the checkers
   are revoked for the old one. Modules have to be imported again. Their
   declarations keep their digests, only the module digest changes.
@@ -79,7 +81,7 @@ smuggled in under the name `propext`.
 Pins are computed from installed toolchains by `scripts/gen_pins.sh`, so they are
 as trustworthy as the toolchains it was run with. Of the 37 pinned constants, 31
 are the same in both revisions; `String`, `String.ofList`, `Nat.gcd`, `Nat.land`,
-`Nat.lor` and `Nat.xor` changed in Lean 4.37.1.
+`Nat.lor` and `Nat.xor` changed in Lean 4.37.0.
 
 ### Axioms
 
@@ -131,7 +133,8 @@ An accepted module gets a certificate:
 llvtp-certificate 1
 module sha256:…
 theory lean4 3
-checker leanchecker 4.37.1+6be762c4573d 3
+checker leanchecker 4.37.0+8ace68f13a4e 3
+checker llvtp 0.4.0 3
 checker nanoda 0.4.31 1
 axiom sha256:… propext
 unused-axiom sha256:… sorryAx

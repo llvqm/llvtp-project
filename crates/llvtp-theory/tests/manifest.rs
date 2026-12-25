@@ -52,7 +52,7 @@ fn releases_keep_their_revisions() {
     for (version, commit, number) in [
         ("4.35.0", "eb6cafb7290e8bd5f2937522d8d804f58f02bafc", 1),
         ("4.36.0", "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9", 1),
-        ("4.37.1", "6be762c4573d467cf3159beda61a8e74cc269a36", 3),
+        ("4.37.0", "8ace68f13a4e75a6379035dc8cb6366221ca8c1d", 3),
     ] {
         assert_eq!(manifest.revision_of("lean", version, commit), Some(number));
         assert_eq!(manifest.revision_of("lean", version, "other commit"), None);
@@ -60,6 +60,17 @@ fn releases_keep_their_revisions() {
         assert!(manifest.checker("leanchecker", &own, number).unwrap().gaps.is_empty());
     }
     assert!(manifest.revision(2).is_none(), "2 was used in drafts for something else");
+    for (id, version, revisions, gaps) in [
+        ("llvtp", "0.4.0", &[1, 3][..], 0),
+        ("nanoda", "0.4.17", &[1], 1),
+        ("nanoda", "0.4.19", &[1], 1),
+        ("nanoda", "0.4.31", &[1], 0),
+    ] {
+        for revision in 1..=3 {
+            let found = manifest.checker(id, version, revision).map(|found| found.gaps.len());
+            assert_eq!(found, revisions.contains(&revision).then_some(gaps), "{id} {version}");
+        }
+    }
 }
 
 #[test]

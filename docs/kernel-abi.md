@@ -37,19 +37,45 @@ A caller has to be ready for statuses it does not know and must treat them as
 failure. New reasons for failure can come with a minor version. What an existing
 status means does not change, and `LLVTP_OK` never gets weaker.
 
-[tests/abi/1.0/llvtp.h](../tests/abi/1.0/llvtp.h) is the header as it was frozen. A
-test compiles a client with it and runs that client with the current library.
+[tests/abi/1.0](../tests/abi/1.0) has the header and the list of functions and statuses
+as they were frozen. A test compiles a client with that header and runs it with the
+current library, once for each of Lean 4.35.0, 4.36.0 and 4.37.0.
 
 The file name of the shared library does not contain the version. Packages should add
 the major version, for example as `libllvtp.so.1`.
 
-Compared with draft 0.2, only the version, the exact meaning of
-`LLVTP_CHECK_ALLOW_OTHER_REVISION` and the smallest accepted option struct are
-different. The flag is no longer needed for a checker of another revision next to
-one of the modules' own.
+ABI 1.0 was first written down with LLVTP 0.3, which was never released, and frozen
+again with 0.4. The second time added the questions about terms and the checker
+`llvtp`. Everything else is as it was.
 
-## Reserved
+## Questions about terms
 
-`llvtp_check_type_v1`, `llvtp_check_proof_v1` and `llvtp_check_defeq_v1` are
-reserved for questions about single terms. The external checkers used now cannot
-answer them, and a signature that nothing implements should not be frozen.
+`llvtp_check_type_v1`, `llvtp_check_proof_v1` and `llvtp_check_defeq_v1` ask about
+single terms that use the constants of an environment. They need the report of a check
+that accepted this environment:
+
+```c
+llvtp_report *report;
+if (llvtp_check_v1(env, &options, &report) != LLVTP_OK) return 1;
+if (llvtp_check_proof_v1(env, report, NULL, LLVTP_FORMAT_LEAN4_EXPORT,
+                         statement, proof) == LLVTP_OK) puts("proved");
+```
+
+The report stands for the declarations that were checked, under the revision that they
+were checked for, and for the axioms that were permitted. It fits every environment
+with the same declarations and none with others, so importing another module makes a
+new check necessary. The checkers of that report are not looked at: if they were
+allowed to have another revision, answers rest on that as well.
+
+| Status | Meaning |
+|---|---|
+| `LLVTP_OK` | yes |
+| `LLVTP_E_REJECTED` | no |
+| `LLVTP_E_INCONCLUSIVE` | no answer: out of time or too large |
+| `LLVTP_E_STATE` | the report does not accept this environment |
+| `LLVTP_E_FORMAT` | the term is not well formed or has an unbound variable |
+| `LLVTP_E_LINK` | the term has an unknown constant or another theory revision |
+| `LLVTP_E_REFUSED` | the term rests on an axiom that the check did not permit |
+
+[LLVTP's own checker](lean4-checker.md#questions-about-single-terms) gives the answers.
+That page also describes how terms are written.

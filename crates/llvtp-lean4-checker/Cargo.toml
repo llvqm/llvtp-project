@@ -1,0 +1,18 @@
+[package]
+name = "llvtp-lean4-checker"
+description = "A type checker for the Lean 4 profile"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+llvtp-ir.workspace = true
+
+[dev-dependencies]
+llvtp-theory.workspace = true
+llvtp4lean.workspace = true

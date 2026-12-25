@@ -2,10 +2,14 @@
 
 `core-VERSION.ndjson` are exports by the named Lean release, written by
 `scripts/gen_fixtures.sh`. They are derived from Lean's `Init` library, which is
-Apache-2.0.
+Apache-2.0. The releases are 4.35.0, 4.36.0 and 4.37.0, which all tests use.
 
-The `forged-*` files were edited by hand from a 4.37.1 export. Both Lean's own
-`leanchecker` and `nanoda` accept them, although they are unsound:
+`rules-4.37.0.ndjson` has the definitions and theorems of `rules.lean`, a small example
+for each rule of the type checker, with what they need from `Init`. The same script
+writes it.
+
+The `forged-*` files were edited by hand from a 4.37.0 export. All checkers accept
+them, although they are unsound:
 
 - `forged-nat-add.ndjson` defines `Nat.add` as `fun a b => a`. Checkers evaluate
   `Nat.add` on literals with built-in arithmetic, so the file can prove both
@@ -16,4 +20,4 @@ The `forged-*` files were edited by hand from a 4.37.1 export. Both Lean's own
 The `witness-*` files show where the revisions of the theory differ. Each has one
 theorem from `witnesses.lean` that kernels judge differently, except for
 `acc-intro`, which all accept. They are exports by Lean 4.36.0 (`acc-*`) and
-4.37.1 (`*-eta`), written by `scripts/gen_fixtures.sh` as well.
+4.37.0 (`*-eta`), written by `scripts/gen_fixtures.sh` as well.

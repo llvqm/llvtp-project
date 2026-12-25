@@ -15,13 +15,13 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::time::Duration;
 
-use llvtp_ir::{IrError, Meta};
+use llvtp_ir::{ClosedTerm, IrError, Meta};
 use llvtp_kernel::{
-    Backend, Backends, Capabilities, CheckOptions, EnvError, Environment, LeanChecker, LoadError,
-    LoadOptions, Nanoda, Outcome, Output, Report, Toolchain,
+    BACKENDS, Backends, Capabilities, CheckOptions, EnvError, Environment, LoadError, LoadOptions,
+    Outcome, Output, Report, TermError,
 };
 use llvtp_theory::{AuditOptions, Manifest, PermittedAxiom};
-use llvtp4lean::{EmitError, ImportErrorKind};
+use llvtp4lean::{EmitError, ImportError, ImportErrorKind, emit_term};
 
 pub type Status = i32;
 
@@ -103,6 +103,12 @@ pub struct Buf {
 
 impl Buf {
     const EMPTY: Self = Self { ptr: ptr::null_mut(), len: 0 };
+
+    /// `llvtp_buf_free_v1` rebuilds the box from pointer and length.
+    fn of(bytes: Vec<u8>) -> Self {
+        let bytes = Box::leak(bytes.into_boxed_slice());
+        Self { len: bytes.len(), ptr: bytes.as_mut_ptr() }
+    }
 }
 
 #[repr(C)]
@@ -143,6 +149,19 @@ pub struct CheckOptionsV1 {
 }
 
 impl CheckOptionsV1 {
+    /// Size of the struct in ABI 1.0.
+    const FIRST_SIZE: usize = offset_of!(Self, timeout_ms) + size_of::<u64>();
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct TermOptions {
+    struct_size: u32,
+    flags: u32,
+    timeout_ms: u64,
+}
+
+impl TermOptions {
     /// Size of the struct in ABI 1.0.
     const FIRST_SIZE: usize = offset_of!(Self, timeout_ms) + size_of::<u64>();
 }
@@ -268,20 +287,25 @@ fn ir_status(error: &IrError) -> Status {
     }
 }
 
+fn import_status(error: &ImportError) -> Status {
+    match &error.kind {
+        ImportErrorKind::Io(_) => E_IO,
+        ImportErrorKind::LineTooLong => E_LIMIT,
+        ImportErrorKind::UnsupportedFormat { .. } => E_VERSION,
+        ImportErrorKind::UnknownProducer { .. } => E_THEORY,
+        ImportErrorKind::Conflict { .. } => E_LINK,
+        ImportErrorKind::Ir(error) => ir_status(error),
+        _ => E_FORMAT,
+    }
+}
+
 fn load_status(error: &LoadError) -> Status {
     match error.cause() {
         LoadError::Io(_) => E_IO,
         LoadError::Ir(error) => ir_status(error),
-        LoadError::Import(error) => match &error.kind {
-            ImportErrorKind::Io(_) => E_IO,
-            ImportErrorKind::LineTooLong => E_LIMIT,
-            ImportErrorKind::UnsupportedFormat { .. } => E_VERSION,
-            ImportErrorKind::UnknownProducer { .. } => E_THEORY,
-            ImportErrorKind::Conflict { .. } => E_LINK,
-            ImportErrorKind::Ir(error) => ir_status(error),
-            _ => E_FORMAT,
-        },
+        LoadError::Import(error) => import_status(error),
         LoadError::Nothing => E_FORMAT,
+        LoadError::TooLarge(_) => E_LIMIT,
         _ => E_INTERNAL,
     }
 }
@@ -300,6 +324,22 @@ impl From<EnvError> for Failure {
             EnvError::Emit(EmitError::Io(_)) => E_IO,
             EnvError::Emit(EmitError::TooLarge) => E_LIMIT,
             EnvError::Emit(_) => E_THEORY,
+            _ => E_INTERNAL,
+        };
+        Self::new(status, error)
+    }
+}
+
+impl From<TermError> for Failure {
+    fn from(error: TermError) -> Self {
+        let status = match error {
+            TermError::Environment(error) => return error.into(),
+            TermError::NotAccepted => E_STATE,
+            TermError::Unqualified { outcome, .. } => outcome_status(outcome),
+            TermError::UnknownConstant { .. } => E_LINK,
+            TermError::Axiom { .. } => E_REFUSED,
+            TermError::Wrong(_) => E_REJECTED,
+            TermError::Unfinished(_) => E_INCONCLUSIVE,
             _ => E_INTERNAL,
         };
         Self::new(status, error)
@@ -344,11 +384,8 @@ pub unsafe extern "C" fn llvtp_backend_caps_v1(backend: Str, result: *mut u64) -
     guard(|| {
         // SAFETY: the caller passes null or valid pointers.
         let (result, backend) = unsafe { (out(result, 0)?, text(backend)?) };
-        let Capabilities { reports_count, enforces_axioms, explains_rejection } = match backend {
-            "leanchecker" => LeanChecker::CAPABILITIES,
-            "nanoda" => Nanoda::CAPABILITIES,
-            _ => return Err(E_UNAVAILABLE),
-        };
+        let Capabilities { reports_count, enforces_axioms, explains_rejection } =
+            llvtp_kernel::capabilities(backend).ok_or(E_UNAVAILABLE)?;
         *result = u64::from(reports_count)
             | u64::from(enforces_axioms) << 1
             | u64::from(explains_rejection) << 2;
@@ -482,9 +519,7 @@ pub unsafe extern "C" fn llvtp_export_v1(env: *mut Env, format: u32, result: *mu
     let export = |environment: &mut Environment| {
         let mut bytes = Vec::new();
         export_to(environment, format, &mut bytes)?;
-        // `llvtp_buf_free_v1` rebuilds this box from pointer and length.
-        let bytes = Box::leak(bytes.into_boxed_slice());
-        *result = Buf { len: bytes.len(), ptr: bytes.as_mut_ptr() };
+        *result = Buf::of(bytes);
         Ok(())
     };
     // SAFETY: the caller passes null or a live handle.
@@ -589,26 +624,14 @@ pub unsafe extern "C" fn llvtp_check_v1(
         // SAFETY: as above.
         let options = unsafe { check_options(environment, &opts) }?;
 
-        let default = [Str::of("leanchecker")];
+        let default = [Str::of(BACKENDS[0])];
         let names = if names.is_empty() { &default[..] } else { names };
+        // SAFETY: as above.
+        let names = names.iter().map(|&name| unsafe { text(name) });
+        let names = names.collect::<Result<Vec<_>, _>>()?;
         let backends = |meta: &Meta| -> Result<Backends<'_>, Failure> {
             let spec = if spec.is_empty() { &meta.producer_version } else { spec };
-            let unavailable = |error| Failure::new(E_UNAVAILABLE, error);
-            let toolchain = Toolchain::find(spec).map_err(unavailable)?;
-            let start = |&name: &Str| -> Result<Box<dyn Backend>, Failure> {
-                // SAFETY: as above.
-                Ok(match unsafe { text(name) }? {
-                    "leanchecker" => {
-                        Box::new(LeanChecker::new(toolchain.clone()).map_err(unavailable)?)
-                    }
-                    "nanoda" => Box::new(Nanoda::new(toolchain.clone()).map_err(unavailable)?),
-                    other => {
-                        let message = format!("unknown checker {other}");
-                        return Err(Failure::new(E_UNAVAILABLE, message));
-                    }
-                })
-            };
-            names.iter().map(start).collect()
+            llvtp_kernel::backends(names, spec).map_err(|error| Failure::new(E_UNAVAILABLE, error))
         };
         let report = environment.check_with(backends, &options)?;
         outcome = outcome_status(report.outcome);
@@ -621,6 +644,123 @@ pub unsafe extern "C" fn llvtp_check_v1(
         OK => outcome,
         status => status,
     }
+}
+
+/// What all questions about terms have in common.
+struct Question<'a> {
+    report: &'a Report,
+    timeout: Duration,
+    terms: Vec<ClosedTerm>,
+}
+
+/// Reads the arguments of a question. `terms` are its terms with what to call
+/// them in messages.
+unsafe fn question<'a>(
+    environment: &Environment,
+    report: *const CheckReport,
+    opts: *const TermOptions,
+    format: u32,
+    terms: &[(&str, Str)],
+) -> Result<Question<'a>, Failure> {
+    // SAFETY: the caller passes null or a live handle, which is not changed.
+    let report = unsafe { report.as_ref() }.ok_or(E_ARGUMENT)?;
+    // SAFETY: the caller passes null or a valid struct.
+    let opts = unsafe { options(opts, TermOptions::FIRST_SIZE) }?;
+    let mut timeout = CheckOptions::default().timeout;
+    if let Some(opts) = opts {
+        if opts.flags != 0 {
+            return Err(Failure::new(E_ARGUMENT, "unknown flags"));
+        }
+        if opts.timeout_ms != 0 {
+            timeout = Duration::from_millis(opts.timeout_ms);
+        }
+    }
+    match format {
+        FORMAT_LEAN4_EXPORT => {}
+        FORMAT_CONTAINER => {
+            return Err(Failure::new(E_ARGUMENT, "containers do not hold single terms"));
+        }
+        _ => return Err(unknown_format(format)),
+    }
+    let mut read = Vec::with_capacity(terms.len());
+    for &(name, term) in terms {
+        // SAFETY: the caller passes valid pointers with their lengths.
+        let bytes = unsafe { slice(term.ptr, term.len) }?;
+        read.push(
+            environment
+                .read_term(bytes)
+                .map_err(|error| Failure::new(import_status(&error), format!("{name}: {error}")))?,
+        );
+    }
+    Ok(Question { report: &report.report, timeout, terms: read })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn llvtp_check_type_v1(
+    env: *mut Env,
+    report: *const CheckReport,
+    opts: *const TermOptions,
+    format: u32,
+    term: Str,
+    result: *mut Buf,
+) -> Status {
+    // SAFETY: the caller passes null or a valid out-parameter.
+    let result = match unsafe { out(result, Buf::EMPTY) } {
+        Ok(result) => result,
+        Err(status) => return status,
+    };
+    let check = |environment: &mut Environment| {
+        let terms = [("term", term)];
+        // SAFETY: the caller passes null or valid pointers.
+        let asked = unsafe { question(environment, report, opts, format, &terms) }?;
+        let ty = environment.check_type(asked.report, &asked.terms[0], asked.timeout)?;
+        let mut bytes = Vec::new();
+        emit_term(&ty, &mut bytes).map_err(EnvError::Emit)?;
+        *result = Buf::of(bytes);
+        Ok(())
+    };
+    // SAFETY: the caller passes null or a live handle.
+    unsafe { guard_env(env, check) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn llvtp_check_proof_v1(
+    env: *mut Env,
+    report: *const CheckReport,
+    opts: *const TermOptions,
+    format: u32,
+    statement: Str,
+    proof: Str,
+) -> Status {
+    let check = |environment: &mut Environment| {
+        let terms = [("statement", statement), ("proof", proof)];
+        // SAFETY: the caller passes null or valid pointers.
+        let asked = unsafe { question(environment, report, opts, format, &terms) }?;
+        let [statement, proof] = &asked.terms[..] else { return Err(E_INTERNAL.into()) };
+        Ok(environment.check_proof(asked.report, statement, proof, asked.timeout)?)
+    };
+    // SAFETY: the caller passes null or a live handle.
+    unsafe { guard_env(env, check) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn llvtp_check_defeq_v1(
+    env: *mut Env,
+    report: *const CheckReport,
+    opts: *const TermOptions,
+    format: u32,
+    left: Str,
+    right: Str,
+) -> Status {
+    let check = |environment: &mut Environment| {
+        let terms = [("left term", left), ("right term", right)];
+        // SAFETY: the caller passes null or valid pointers.
+        let asked = unsafe { question(environment, report, opts, format, &terms) }?;
+        let [left, right] = &asked.terms[..] else { return Err(E_INTERNAL.into()) };
+        Ok(environment.check_defeq(asked.report, left, right, asked.timeout)?)
+    };
+    // SAFETY: the caller passes null or a live handle.
+    unsafe { guard_env(env, check) }
 }
 
 #[unsafe(no_mangle)]

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use llvtp_ir::{Limits, Module};
+use llvtp_lean4_checker::Program;
 use llvtp4lean::{EmitError, Emitter, TempDir};
 
 /// What a checker can tell. Informational: LLVTP does not rely on any of it
@@ -17,6 +18,15 @@ pub struct Capabilities {
     pub enforces_axioms: bool,
     /// The checker tells a wrong proof from an internal failure.
     pub explains_rejection: bool,
+}
+
+/// The form in which a checker reads modules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    /// A file, see [`Job::lean_export`].
+    LeanExport,
+    /// In memory, see [`Job::program`].
+    Program,
 }
 
 /// Lean's text form of the modules to check, in a temporary file that all
@@ -62,6 +72,7 @@ pub struct FinishedExport {
 #[derive(Debug)]
 pub struct Job<'a> {
     pub(crate) lean_export: Result<FinishedExport, String>,
+    pub(crate) program: Result<Program, String>,
     pub(crate) constant_count: usize,
     pub(crate) axioms: &'a [String],
     pub(crate) timeout: Duration,
@@ -76,7 +87,8 @@ impl<'a> Job<'a> {
         axioms: &'a [String],
         timeout: Duration,
     ) -> Self {
-        Self { lean_export: Ok(lean_export), constant_count, axioms, timeout }
+        let program = Err("no checker needs it".into());
+        Self { lean_export: Ok(lean_export), program, constant_count, axioms, timeout }
     }
 
     /// Number of constants that all declarations introduce.
@@ -100,6 +112,11 @@ impl<'a> Job<'a> {
             Err(error) => Err(format!("cannot write the export: {error}")),
         }
     }
+
+    /// The modules as terms in memory.
+    pub fn program(&self) -> Result<&Program, String> {
+        self.program.as_ref().map_err(|error| format!("cannot load the modules: {error}"))
+    }
 }
 
 /// What a checker said.
@@ -121,9 +138,18 @@ pub trait Backend: Send + Sync {
 
     fn capabilities(&self) -> Capabilities;
 
+    /// What the checker reads. A job has only the forms that some checker
+    /// asks for.
+    fn form(&self) -> Form {
+        Form::LeanExport
+    }
+
     /// Checks every declaration of the modules. Implementations must return
     /// [`Verdict::Accepted`] only for an unmistakable success.
-    fn check(&self, job: &Job<'_>) -> Verdict;
+    ///
+    /// `revision` says which rules of the theory count. The manifest lists this
+    /// checker for it. A checker that knows only one set of rules can ignore it.
+    fn check(&self, job: &Job<'_>, revision: u32) -> Verdict;
 }
 
 impl<T: Backend + ?Sized> Backend for &T {
@@ -136,7 +162,10 @@ impl<T: Backend + ?Sized> Backend for &T {
     fn capabilities(&self) -> Capabilities {
         (**self).capabilities()
     }
-    fn check(&self, job: &Job<'_>) -> Verdict {
-        (**self).check(job)
+    fn form(&self) -> Form {
+        (**self).form()
+    }
+    fn check(&self, job: &Job<'_>, revision: u32) -> Verdict {
+        (**self).check(job, revision)
     }
 }

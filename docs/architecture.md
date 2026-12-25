@@ -10,7 +10,7 @@ What has to stay stable is split into three contracts with separate versions.
 | [Theory ABI](theory-abi.md) | which rules a proof is checked under | theory name and revision, such as `lean4` 3 |
 | [Kernel ABI](kernel-abi.md) | how programs call LLVTP | C ABI 1.0 |
 
-All three are frozen since LLVTP 0.3. The program and the Rust crates are not: their
+All three are frozen since LLVTP 0.4. The program and the Rust crates are not: their
 options and interfaces can still change.
 
 They are separate because they fail separately. If a kernel turns out to be
@@ -43,7 +43,8 @@ Terms and declarations that only one theory has, such as Rocq's `fix` and
 | `llvtp-ir` | IR, canonical form, digests, container, linking |
 | `llvtp-theory` | manifests, audit of axioms and built-in constants |
 | `llvtp4lean` | Lean 4 export reader and writer |
-| `llvtp-kernel` | checkers, combination of their answers, certificates |
+| `llvtp-lean4-checker` | type checker for the Lean 4 profile |
+| `llvtp-kernel` | checkers, combination of their answers, certificates, questions about terms |
 | `llvtp-capi` | C interface; the only crate with `unsafe` code |
 | `llvtp-cli` | the `llvtp` program |
 
@@ -55,12 +56,14 @@ Terms and declarations that only one theory has, such as Rocq's `fix` and
    not notice. If it finds something, no checker is started.
 3. Each checker must be known and not revoked, and at least one must
    [implement](theory-abi.md#checkers) the modules' theory revision.
-4. The modules are written out in the checker's input format **from the IR**. A
-   mistake in an importer can therefore make LLVTP store the wrong module, but
-   not claim that something was checked that is not what it stored.
+4. External checkers get the modules in their input format, written **from the IR**.
+   [LLVTP's own checker](lean4-checker.md) works on the IR directly. A mistake in an
+   importer can therefore make LLVTP store the wrong module, but not claim that
+   something was checked that is not what it stored.
 5. All checkers must accept. A timeout, a crash or an unfamiliar answer counts
    as "inconclusive", never as acceptance.
 
-Only one module is in memory at a time. Of the others, `Library` keeps the digests
+Except for LLVTP's own checker, which needs all terms, only one module is in memory at
+a time. Of the others, `Library` keeps the digests
 and axioms of each declaration, which is enough to link and audit. See
 [memory](lean4-profile.md#memory) for what this means in practice.

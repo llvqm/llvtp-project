@@ -1,0 +1,27 @@
+{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"8ace68f13a4e75a6379035dc8cb6366221ca8c1d","version":"4.37.0"}}}
+{"il":1,"succ":0}
+{"in":1,"str":{"pre":0,"str":"u"}}
+{"il":2,"param":1}
+{"in":2,"str":{"pre":0,"str":"v"}}
+{"il":3,"param":2}
+{"il":4,"imax":[2,3]}
+{"il":5,"max":[1,4]}
+{"ie":0,"sort":5}
+{"in":3,"str":{"pre":0,"str":"Nat"}}
+{"const":{"name":3,"us":[]},"ie":1}
+{"in":4,"str":{"pre":0,"str":"PProd"}}
+{"const":{"name":4,"us":[1,1]},"ie":2}
+{"app":{"arg":1,"fn":2},"ie":3}
+{"app":{"arg":1,"fn":3},"ie":4}
+{"ie":5,"natVal":"5"}
+{"ie":6,"strVal":"not used"}
+{"in":5,"str":{"pre":0,"str":"Eq"}}
+{"in":6,"str":{"pre":5,"str":"refl"}}
+{"const":{"name":6,"us":[1]},"ie":7}
+{"app":{"arg":1,"fn":7},"ie":8}
+{"app":{"arg":5,"fn":8},"ie":9}
+{"in":7,"str":{"pre":0,"str":"h"}}
+{"in":8,"num":{"i":1,"pre":7}}
+{"ie":10,"lam":{"binderInfo":"default","body":9,"name":8,"type":4}}
+{"in":9,"str":{"pre":0,"str":"α"}}
+{"ie":11,"lam":{"binderInfo":"implicit","body":10,"name":9,"type":0}}

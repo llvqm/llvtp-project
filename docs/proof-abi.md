@@ -220,8 +220,9 @@ Within a major version:
 - A reader accepts its own major versions with minor versions up to its own and
   rejects everything else. It never guesses.
 
-[tests/abi/1.0](../tests/abi/1.0) has files that were written when 1.0 was frozen.
-Tests read them, compare their digests and write them again.
+[tests/abi/1.0](../tests/abi/1.0) has files that were written when 1.0 was frozen,
+among them parts of `Init` from Lean 4.35.0, 4.36.0 and 4.37.0. Tests read them, compare
+their digests, write them again, and validate the certificates next to them.
 
 Drafts 0.1 and 0.2 are not readable any more. Import the export again. The digests
 of declarations are still the same. The module digest is, too, except for Lean

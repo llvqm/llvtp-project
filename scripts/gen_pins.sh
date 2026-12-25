@@ -22,7 +22,7 @@ trap 'rm -r "$work"' EXIT
 decls=()
 for name in "${primitives[@]}" "${axioms[@]}"; do decls+=(--decl "$name"); done
 pids=()
-versions=(4.35.0 4.36.0 4.37.1)
+versions=(4.35.0 4.36.0 4.37.0)
 for version in "${versions[@]}"; do
     {
         scripts/lean_export.sh "$version" "$work/$version.ndjson" Init "${primitives[@]}" "${axioms[@]}"

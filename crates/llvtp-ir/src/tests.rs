@@ -749,3 +749,40 @@ fn containers_can_follow_each_other() {
     long[27] = 0x10;
     assert!(matches!(read(&long), Err(IrError::Malformed { what: "file length", .. })));
 }
+
+/// A term does not depend on what else was built, or on the order.
+#[test]
+fn single_terms_are_canonical() {
+    let build = |unrelated: bool| {
+        let mut b = builder();
+        if unrelated {
+            let other = constant(&mut b, "Other");
+            lam(&mut b, "unused", other, other);
+        }
+        let p = constant(&mut b, "P");
+        let x = b.expr(Expr::BVar(0)).unwrap();
+        let id = lam(&mut b, "x", p, x);
+        let proof = constant(&mut b, "p");
+        let term = b.expr(Expr::App(id, proof)).unwrap();
+        b.finish_term(meta(), term).unwrap()
+    };
+    let term = build(true);
+    assert_eq!(term, build(false));
+    let tables = term.tables();
+    assert!(matches!(tables.expr(term.root()), Expr::App(..)));
+    let constants = term.constants().into_iter().map(|name| tables.display_name(name));
+    let mut constants: Vec<String> = constants.collect();
+    constants.sort_unstable();
+    assert_eq!(constants, ["P", "p"]);
+    assert!(term.level_params().is_empty() && tables.decls().is_empty());
+}
+
+#[test]
+fn single_terms_have_no_unbound_variables() {
+    let mut b = builder();
+    let p = constant(&mut b, "P");
+    let outer = b.expr(Expr::BVar(1)).unwrap();
+    let open = lam(&mut b, "x", p, outer);
+    let error = b.finish_term(meta(), open).unwrap_err();
+    assert!(matches!(error, IrError::Invalid { what: "term", .. }), "{error}");
+}

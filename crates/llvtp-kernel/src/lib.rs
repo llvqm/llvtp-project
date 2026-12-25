@@ -1,8 +1,9 @@
 //! Checking modules.
 //!
-//! LLVTP does not have a type checker of its own yet. It audits modules, then
-//! writes them out again and hands that text to one or more external checkers.
-//! They see exactly what is stored, never the text the modules came from.
+//! LLVTP audits modules and then runs one or more type checkers on them. One
+//! is part of LLVTP and works on the modules themselves. The others are external
+//! programs, for which the modules are written out again. They see exactly what
+//! is stored, never the text the modules came from.
 #![forbid(unsafe_code)]
 
 mod backend;
@@ -13,13 +14,18 @@ mod env;
 mod output;
 mod process;
 mod source;
+mod terms;
 mod toolchain;
 
-pub use backend::{Backend, Capabilities, FinishedExport, Job, LeanExport, Verdict};
-pub use backends::{leanchecker::LeanChecker, nanoda::Nanoda};
+pub use backend::{Backend, Capabilities, FinishedExport, Form, Job, LeanExport, Verdict};
+pub use backends::{
+    BACKENDS, BackendError, backends, capabilities, leanchecker::LeanChecker, nanoda::Nanoda,
+    native::Native,
+};
 pub use cert::{CertError, Certificate, CertifiedChecker};
 pub use check::{Backends, CheckOptions, CheckerResult, Outcome, Report, check};
 pub use env::{EnvError, Environment};
 pub use output::Output;
 pub use source::{Files, Input, LoadError, LoadOptions, Loaded, Modules};
+pub use terms::TermError;
 pub use toolchain::{Toolchain, ToolchainError};

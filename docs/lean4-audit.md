@@ -8,6 +8,11 @@ revisions of the [Lean 4 profile](lean4-profile.md).
 |---|---|
 | 4.35.0 and 4.36.0 | no difference found: both are revision 1 |
 | 4.36.0 and 4.37.1 | conversion differs in both directions: 4.37.1 is revision 3 |
+| 4.37.0 and 4.37.1 | the same kernel: both are revision 3 |
+
+The manifest has 4.35.0, 4.36.0 and 4.37.0. The audit was made with 4.37.1, which had
+replaced 4.37.0 by then, and what it says holds for both. 4.37.1 can be added as
+revision 3 without another audit.
 
 ## What was compared
 
@@ -66,14 +71,22 @@ Changes without an effect on what is accepted:
 Six pins differ: `String`, `String.ofList`, `Nat.gcd`, `Nat.land`, `Nat.lor` and
 `Nat.xor`.
 
+## 4.37.0 to 4.37.1
+
+4.37.1 only updates OpenSSL in the build and the version number. In the repository,
+`src/kernel`, `src/runtime`, `src/util`, `lean.h` and `LeanChecker.lean` have the
+same Git hashes in both releases. Both come with the same `nanoda` program, their
+exports of `Init` have the same 61,002 declarations, and no pin differs.
+
 ## Witnesses
 
 [witnesses.lean](../tests/fixtures/witnesses.lean) has a theorem for each change.
 Its proof is `Eq.refl`, so the kernel alone decides. The test
 `checkers_follow_their_revisions` runs them, and exports of `Init` parts by each
-release, through all six checkers.
+release, through these checkers. [LLVTP's own checker](lean4-checker.md) answers like the
+`leanchecker` of the revision that it is asked for.
 
-| | `leanchecker` 4.35.0, 4.36.0 | `leanchecker` 4.37.1 | `nanoda` 0.4.17, 0.4.19 | `nanoda` 0.4.31 |
+| | `leanchecker` 4.35.0, 4.36.0 | `leanchecker` 4.37.0, 4.37.1 | `nanoda` 0.4.17, 0.4.19 | `nanoda` 0.4.31 |
 |---|---|---|---|---|
 | `accTheorem` (1) | accepted | **rejected** | accepted | accepted |
 | `propEta` (2) | rejected | **accepted** | rejected | rejected |
@@ -115,6 +128,7 @@ All of these were accepted, without a rejection anywhere:
 |---|---|
 | `Init` of 4.35.0 | `leanchecker` 4.36.0 and 4.37.1 |
 | `Init` of 4.36.0 | `leanchecker` 4.35.0 and 4.37.1, `nanoda` 0.4.17 |
+| `Init` of 4.37.0 | `leanchecker` 4.35.0, 4.36.0 and 4.37.0, `nanoda` 0.4.31 |
 | `Init` of 4.37.1 | `leanchecker` 4.35.0 and 4.36.0 |
 | `Init`, `Std` and `Lean` of 4.35.0 | `leanchecker` 4.36.0 and 4.37.1 |
 

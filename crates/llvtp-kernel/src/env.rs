@@ -2,14 +2,17 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use llvtp_ir::{Library, Meta, encode};
+use llvtp_ir::{ClosedTerm, Library, Meta, encode};
+use llvtp_lean4_checker::Program;
 use llvtp_theory::Manifest;
-use llvtp4lean::{EmitError, Emitter, TempDir};
+use llvtp4lean::{EmitError, Emitter, ImportError, TempDir};
 
 use crate::backend::Backend;
 use crate::check::{Backends, CheckOptions, Report, check};
-use crate::source::{Input, LoadError, LoadOptions, Loaded, Modules};
+use crate::source::{Files, Input, LoadError, LoadOptions, Loaded, Modules};
+use crate::terms::load_program;
 
 /// The containers of all loaded modules, one after another.
 #[derive(Debug)]
@@ -46,6 +49,8 @@ pub struct Environment {
     /// Metadata of the first module.
     meta: Option<Meta>,
     store: Option<Store>,
+    /// The modules in the form that questions about terms need.
+    program: Mutex<Option<Arc<Program>>>,
 }
 
 #[derive(Debug)]
@@ -89,11 +94,27 @@ impl From<io::Error> for EnvError {
 
 impl Environment {
     pub fn new(manifest: Manifest, options: LoadOptions) -> Self {
-        Self { manifest, options, library: Library::new(), meta: None, store: None }
+        Self {
+            manifest,
+            options,
+            library: Library::new(),
+            meta: None,
+            store: None,
+            program: Mutex::default(),
+        }
     }
 
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
+    }
+
+    pub(crate) fn options(&self) -> &LoadOptions {
+        &self.options
+    }
+
+    /// Metadata of the first module.
+    pub(crate) fn meta(&self) -> Option<&Meta> {
+        self.meta.as_ref()
     }
 
     /// All declarations loaded so far.
@@ -116,7 +137,23 @@ impl Environment {
         self.load(&mut input)
     }
 
+    /// Reads a term written like a Lean 4 export that has no declarations.
+    pub fn read_term(&self, input: impl BufRead) -> Result<ClosedTerm, ImportError> {
+        llvtp4lean::read_term(&self.manifest, &self.options.limits, input)
+    }
+
+    /// Loads files of either kind, in the order given.
+    pub fn load_files(
+        &mut self,
+        paths: impl IntoIterator<Item = impl Into<PathBuf>>,
+    ) -> Result<(), EnvError> {
+        let manifest = self.manifest.clone();
+        let mut files = Files::new(&manifest, self.options.clone(), paths);
+        self.load(&mut files)
+    }
+
     fn load(&mut self, modules: &mut dyn Modules) -> Result<(), EnvError> {
+        self.forget_program();
         let mut store = match self.store.take() {
             Some(store) => store,
             None => Store::new()?,
@@ -151,6 +188,21 @@ impl Environment {
         let store = store.ok_or(EnvError::NothingLoaded)?;
         let file = io::Read::take(File::open(&store.path)?, store.len);
         Ok(Input::containers(&self.options, BufReader::with_capacity(1 << 20, file)))
+    }
+
+    /// All modules, ready for questions about terms.
+    pub(crate) fn program(&self) -> Result<Arc<Program>, EnvError> {
+        let mut program = self.program.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(program) = &*program {
+            return Ok(Arc::clone(program));
+        }
+        let mut modules = self.modules()?;
+        let loaded = load_program(&mut modules, &self.options.limits, self.library.memory())?;
+        Ok(Arc::clone(program.insert(Arc::new(loaded))))
+    }
+
+    fn forget_program(&self) {
+        *self.program.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// Writes the modules as containers.
@@ -193,6 +245,8 @@ impl Environment {
         options: &CheckOptions,
     ) -> Result<Report, E> {
         let mut modules = self.modules()?;
+        // The check needs the memory.
+        self.forget_program();
         check(&self.manifest, &self.options.limits, &mut modules, backends, options)
     }
 

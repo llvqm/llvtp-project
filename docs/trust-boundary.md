@@ -7,8 +7,10 @@ axioms listed as used.*
 ## What the claim rests on
 
 - **At least one checker is right.** With `--cross-check`, a wrong acceptance needs
-  the same mistake in Lean's kernel and in nanoda. They share known gaps; the
-  audit covers the ones we know.
+  the same mistake in Lean's kernel, in nanoda and in
+  [LLVTP's own checker](lean4-checker.md). The last one was written after the source of
+  the first, so a mistake in the rules themselves could be in both. All three share
+  known gaps; the audit covers the ones we know.
 - **The list of primitives is complete.** It was taken from the sources of Lean's
   kernel and of nanoda. If a checker treats another constant specially, a module
   could misuse it.
@@ -18,8 +20,8 @@ axioms listed as used.*
   be accepted that the other release rejects. It is still a proof under the rules of
   the release whose checker accepted it.
 - **The writer is right.** `llvtp4lean` has to write the stored module, not some
-  other one, for the checkers. Tests compare its output with Lean's.
-- **The toolchain is what it says it is.** LLVTP starts the programs it finds in
+  other one, for external checkers. Tests compare its output with Lean's.
+- **The toolchain is what it says it is**, for external checkers. LLVTP starts the programs it finds in
   the toolchain directory. It checks the version and commit they report, not the
   files.
 - SHA-256, the Rust compiler and its standard library, `sha2`, `serde`,
@@ -47,6 +49,14 @@ axioms listed as used.*
 - That the theory is consistent.
 - Anything about how `leanchecker` and `nanoda` behave on input designed to attack
   them as programs. They run without a sandbox, with the caller's permissions.
+  LLVTP's own checker runs inside the calling process and has no `unsafe` code.
+
+## Single terms
+
+An answer to a [question about terms](lean4-checker.md#questions-about-single-terms)
+rests on the check of the modules, with everything above, and on LLVTP's own checker
+alone. No second checker confirms it. If that matters, make the proof a declaration of
+a module and check that.
 
 A [certificate](theory-abi.md#certificates) adds trust in whoever wrote it.
 

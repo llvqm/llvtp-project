@@ -27,7 +27,7 @@ impl fmt::Display for ToolchainError {
 impl std::error::Error for ToolchainError {}
 
 impl Toolchain {
-    /// Finds a toolchain by version (`4.37.1` or `v4.37.1`, as installed by
+    /// Finds a toolchain by version (`4.37.0` or `v4.37.0`, as installed by
     /// elan) or by the path of its root directory.
     pub fn find(spec: &str) -> Result<Self, ToolchainError> {
         let version = spec.strip_prefix('v').unwrap_or(spec);
@@ -54,7 +54,7 @@ impl Toolchain {
         command.arg("--version");
         let output = process::run(&mut command, Duration::from_secs(20))
             .map_err(|failure| error(failure.to_string()))?;
-        // Lean (version 4.37.1, arm64-apple-darwin24.6.0, commit 6be762c…, Release)
+        // Lean (version 4.37.0, arm64-apple-darwin24.6.0, commit 8ace68f…, Release)
         let field = |label: &str| {
             let rest = output.stdout.split_once(label)?.1;
             Some(rest.split([',', ')']).next()?.trim().to_owned())
@@ -68,7 +68,7 @@ impl Toolchain {
         }
     }
 
-    /// Release number and abbreviated commit, such as `4.37.1+6be762c4573d`.
+    /// Release number and abbreviated commit, such as `4.37.0+8ace68f13a4e`.
     /// The commit tells releases from other builds with the same number.
     pub fn version(&self) -> &str {
         &self.version

@@ -20,6 +20,9 @@ status LLVTP_E_INTERNAL 255
 function llvtp_abi_version_v1
 function llvtp_backend_caps_v1
 function llvtp_buf_free_v1
+function llvtp_check_defeq_v1
+function llvtp_check_proof_v1
+function llvtp_check_type_v1
 function llvtp_check_v1
 function llvtp_env_create_v1
 function llvtp_env_diag_count_v1

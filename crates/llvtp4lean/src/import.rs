@@ -3,7 +3,7 @@ use std::fmt;
 use std::io::{self, BufRead, Read as _};
 
 use llvtp_ir::{
-    BinderInfo, Constructor, Decl, Digest, Expr, ExprId, Head, Hints, InductiveBlock,
+    BinderInfo, ClosedTerm, Constructor, Decl, Digest, Expr, ExprId, Head, Hints, InductiveBlock,
     InductiveType, IrError, Level, LevelId, LevelsId, Library, Limits, LinkedId, Meta, Module,
     ModuleBuilder, ModuleDigests, Name, NameId, QuotKind, Recursor, RecursorRule, Safety,
     is_numeral,
@@ -280,66 +280,93 @@ impl<'a, R: BufRead> Importer<'a, R> {
     }
 
     fn record(&mut self, library: &Library) -> Result<()> {
-        let record: ndjson::Record<'_> = serde_json::from_slice(&self.buffer)
-            .map_err(|error| ImportErrorKind::Record(error.to_string()))?;
-        if let Payload::Meta(meta) = &record.payload {
-            let first = self.meta.is_none() && record.id.is_none();
-            if !first {
-                return Err(ImportErrorKind::Record("unexpected metadata record".into()));
-            }
-            self.meta = Some(metadata(self.manifest, meta)?);
+        let record = parse(&self.buffer)?;
+        if self.export.define(self.manifest, &mut self.meta, &record, &self.limits)? {
             return Ok(());
         }
-        if self.meta.is_none() {
-            return Err(ImportErrorKind::Record("the first record is not metadata".into()));
+        let base = self.base.expect("set before the first record");
+        let introduced = introduced(&record.payload)?;
+        let mut found = Vec::with_capacity(introduced.len());
+        for &name in &introduced {
+            let digest = self.export.digest(name)?;
+            found.push(library.find(&digest).filter(|id| id.index() < base));
         }
-        match record.id {
-            Some((Space::Name, id)) => self.export.add_name(id, &record.payload, &self.limits),
-            Some((Space::Level, id)) => self.export.add_level(id, &record.payload, &self.limits),
-            Some((Space::Expr, id)) => self.export.add_expr(id, &record.payload),
-            None => {
-                let base = self.base.expect("set before the first record");
-                let introduced = introduced(&record.payload)?;
-                let mut found = Vec::with_capacity(introduced.len());
-                for &name in &introduced {
-                    let digest = self.export.digest(name)?;
-                    found.push(library.find(&digest).filter(|id| id.index() < base));
-                }
-                // All of the declaration's constants are in one declaration of
-                // the base, or none is anywhere.
-                let known = found[0];
-                if found.iter().any(|&id| id != known) {
-                    let constant = self.export.display(introduced[0]);
-                    return Err(ImportErrorKind::Conflict { constant });
-                }
-                if let Some(known) = known
-                    && std::mem::replace(&mut self.repeated[known.index()], true)
-                {
-                    let constant = self.export.display(introduced[0]);
-                    return Err(IrError::DuplicateConstant { constant }.into());
-                }
-                let draft = if known.is_some() { &mut self.known } else { &mut self.fresh };
-                let mut own = introduced.clone();
-                own.sort_unstable();
-                let mut translator = Translator {
-                    export: &mut self.export,
-                    library,
-                    draft,
-                    own: &own,
-                    proofs: known.is_none(),
-                };
-                let decl = translator.decl(&record.payload)?;
-                match draft.builder.add_decl(decl) {
-                    // It uses something that the base does not have.
-                    Err(IrError::UnknownConstant { .. }) if known.is_some() => {
-                        let constant = self.export.display(introduced[0]);
-                        Err(ImportErrorKind::Conflict { constant })
-                    }
-                    added => added.map(drop).map_err(Into::into),
-                }
+        // All of the declaration's constants are in one declaration of
+        // the base, or none is anywhere.
+        let known = found[0];
+        if found.iter().any(|&id| id != known) {
+            let constant = self.export.display(introduced[0]);
+            return Err(ImportErrorKind::Conflict { constant });
+        }
+        if let Some(known) = known
+            && std::mem::replace(&mut self.repeated[known.index()], true)
+        {
+            let constant = self.export.display(introduced[0]);
+            return Err(IrError::DuplicateConstant { constant }.into());
+        }
+        let draft = if known.is_some() { &mut self.known } else { &mut self.fresh };
+        let mut own = introduced.clone();
+        own.sort_unstable();
+        let mut translator = Translator {
+            export: &mut self.export,
+            library,
+            draft,
+            own: &own,
+            proofs: known.is_none(),
+        };
+        let decl = translator.decl(&record.payload)?;
+        match draft.builder.add_decl(decl) {
+            // It uses something that the base does not have.
+            Err(IrError::UnknownConstant { .. }) if known.is_some() => {
+                let constant = self.export.display(introduced[0]);
+                Err(ImportErrorKind::Conflict { constant })
             }
+            added => added.map(drop).map_err(Into::into),
         }
     }
+}
+
+fn parse(line: &[u8]) -> Result<ndjson::Record<'_>> {
+    serde_json::from_slice(line).map_err(|error| ImportErrorKind::Record(error.to_string()))
+}
+
+/// Reads a single term. It is written like an export that has no declarations,
+/// and the last term in it is the one that is meant.
+pub fn read_term(
+    manifest: &Manifest,
+    limits: &Limits,
+    mut input: impl BufRead,
+) -> Result<ClosedTerm, ImportError> {
+    let mut line = 0;
+    let mut read = || {
+        let (mut export, mut meta) = (Export::new(cache_size(limits)), None);
+        let mut buffer = Vec::new();
+        loop {
+            line += 1;
+            if !read_line(&mut input, &mut buffer)? {
+                break;
+            }
+            if !export.define(manifest, &mut meta, &parse(&buffer)?, limits)? {
+                let message = "a term is expected, not a declaration";
+                return Err(ImportErrorKind::Record(message.into()));
+            }
+            within("memory", export.memory(), limits.memory)?;
+        }
+        let meta = meta.ok_or_else(|| ImportErrorKind::Record("the export is empty".into()))?;
+        let last = export.exprs.len().checked_sub(1);
+        let last = last.ok_or_else(|| ImportErrorKind::Record("there is no term".into()))?;
+        let (library, mut draft) = (Library::new(), Draft::new(limits));
+        let mut translator = Translator {
+            export: &mut export,
+            library: &library,
+            draft: &mut draft,
+            own: &[],
+            proofs: true,
+        };
+        let term = translator.expr(last)?;
+        Ok(draft.builder.finish_term(meta, term)?)
+    };
+    read().map_err(|kind| ImportError { line, kind })
 }
 
 /// A sixteenth of the memory, but no more than 256 MB, for terms of the export.
@@ -492,6 +519,33 @@ impl Export {
 
     fn string(&mut self, string: &str) -> u32 {
         self.strings.push(string)
+    }
+
+    /// Takes in a record that is not a declaration, and says whether it was one.
+    fn define(
+        &mut self,
+        manifest: &Manifest,
+        meta: &mut Option<Meta>,
+        record: &ndjson::Record<'_>,
+        limits: &Limits,
+    ) -> Result<bool> {
+        if let Payload::Meta(given) = &record.payload {
+            if meta.is_some() || record.id.is_some() {
+                return Err(ImportErrorKind::Record("unexpected metadata record".into()));
+            }
+            *meta = Some(metadata(manifest, given)?);
+            return Ok(true);
+        }
+        if meta.is_none() {
+            return Err(ImportErrorKind::Record("the first record is not metadata".into()));
+        }
+        match record.id {
+            Some((Space::Name, id)) => self.add_name(id, &record.payload, limits)?,
+            Some((Space::Level, id)) => self.add_level(id, &record.payload, limits)?,
+            Some((Space::Expr, id)) => self.add_expr(id, &record.payload)?,
+            None => return Ok(false),
+        }
+        Ok(true)
     }
 
     /// A readable form for messages about names not in any module yet.

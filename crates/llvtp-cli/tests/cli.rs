@@ -45,7 +45,7 @@ impl Shell {
 #[test]
 fn modules_can_be_converted_and_compared() {
     let shell = Shell::new();
-    let core = fixture("core-4.37.1.ndjson");
+    let core = fixture("core-4.37.0.ndjson");
     let (imported, _) = shell.expect(0, &format!("import {core} -o a.llvtp"));
     assert!(imported.contains("module sha256:"));
     shell.expect(0, "export a.llvtp -o a.ndjson");
@@ -113,6 +113,12 @@ fn problems_have_their_own_exit_statuses() {
         "import a -o b --max-memory",
         "import a -o b --module-terms 0",
         "certificate a",
+        "term",
+        "term type a",
+        "term proof a b",
+        "term equal a b c -o d",
+        "term size a b",
+        "term type a b --backend other",
     ] {
         let (out, err) = shell.expect(2, line);
         assert!(out.is_empty() && err.contains("Usage:"), "{line}");
@@ -120,7 +126,7 @@ fn problems_have_their_own_exit_statuses() {
     let (_, err) = shell.expect(3, "info missing.llvtp");
     assert!(err.contains("missing.llvtp"), "{err}");
 
-    shell.expect(0, &format!("import {} -o a.llvtp", fixture("core-4.37.1.ndjson")));
+    shell.expect(0, &format!("import {} -o a.llvtp", fixture("core-4.37.0.ndjson")));
     let mut bytes = std::fs::read(shell.path("a.llvtp")).unwrap();
     let middle = bytes.len() / 2;
     bytes[middle] ^= 1;
@@ -130,7 +136,7 @@ fn problems_have_their_own_exit_statuses() {
 
     // A command that fails leaves no output and no older file damaged.
     let before = std::fs::read(shell.path("a.llvtp")).unwrap();
-    let core = fixture("core-4.37.1.ndjson");
+    let core = fixture("core-4.37.0.ndjson");
     let (_, err) = shell.expect(3, &format!("import {core} -o a.llvtp --max-memory 10K"));
     assert!(err.contains("memory > 10240"), "{err}");
     shell.expect(3, "export bad.llvtp -o new.ndjson");
@@ -138,19 +144,104 @@ fn problems_have_their_own_exit_statuses() {
     assert_eq!(std::fs::read_dir(shell.dir.path()).unwrap().count(), 2);
 }
 
+/// Everything but the comparison with other checkers works without Lean.
+#[test]
+fn proofs_are_checked_without_lean() {
+    let shell = Shell::new();
+    let check = |file: &str, status| {
+        shell.expect(status, &format!("check {file} --backend llvtp --toolchain missing"))
+    };
+    let (out, err) = check(&fixture("core-4.37.0.ndjson"), 0);
+    assert!(out.starts_with("accepted\n") && err.is_empty(), "{out}{err}");
+    let version = env!("CARGO_PKG_VERSION");
+    assert!(out.contains(&format!("\nchecker llvtp {version} (revision 3)\n")), "{out}");
+    let (out, _) = check(&fixture("witness-acc-theorem.ndjson"), 0);
+    assert!(out.contains(&format!("\nchecker llvtp {version} (revision 1)\n")), "{out}");
+    let (out, err) = check(&fixture("forged-propext.ndjson"), 1);
+    assert!(out.starts_with("refused\n") && err.contains("axiom `propext`"), "{out}{err}");
+
+    // A proof under the rules of the older revision, relabelled.
+    let source = std::fs::read_to_string(fixture("witness-acc-theorem.ndjson")).unwrap();
+    let core = std::fs::read_to_string(fixture("core-4.37.0.ndjson")).unwrap();
+    let relabelled = source.replacen(
+        source.lines().next().unwrap(),
+        core.lines().find(|line| line.starts_with("{\"meta\"")).unwrap(),
+        1,
+    );
+    std::fs::write(shell.path("new.ndjson"), relabelled).unwrap();
+    let (out, err) = check("new.ndjson", 1);
+    assert!(out.starts_with("rejected\n"), "{out}{err}");
+    assert!(err.contains("accTheorem: does not have its type"), "{err}");
+}
+
+/// Terms over the names `Nat` and `Nat.succ` and the numbers 4 and 5.
+fn terms(shell: &Shell) {
+    let core = std::fs::read_to_string(fixture("core-4.37.0.ndjson")).unwrap();
+    let start = [
+        core.lines().next().unwrap(),
+        r#"{"in":1,"str":{"pre":0,"str":"Nat"}}"#,
+        r#"{"in":2,"str":{"pre":1,"str":"succ"}}"#,
+        r#"{"const":{"name":1,"us":[]},"ie":0}"#,
+        r#"{"const":{"name":2,"us":[]},"ie":1}"#,
+        r#"{"ie":2,"natVal":"4"}"#,
+        r#"{"ie":3,"natVal":"5"}"#,
+        r#"{"app":{"arg":2,"fn":1},"ie":4}"#,
+        r#"{"app":{"arg":1,"fn":1},"ie":5}"#,
+    ];
+    let names = [("nat", 3), ("four", 5), ("five", 6), ("next", 7), ("bad", 8)];
+    for (name, last) in names {
+        std::fs::write(shell.path(name), start[..=last].join("\n") + "\n").unwrap();
+    }
+}
+
+#[test]
+fn questions_about_terms_are_answered() {
+    let shell = Shell::new();
+    terms(&shell);
+    let core = fixture("core-4.37.0.ndjson");
+    let yes = |line: &str| {
+        let (out, err) = shell.expect(0, &format!("term {line} {core} --toolchain missing"));
+        assert!(err.is_empty(), "{err}");
+        out
+    };
+    assert_eq!(yes("equal next five"), "yes\n");
+    let ty = yes("type next");
+    assert!(ty.starts_with("{\"meta\"") && ty.contains("\"str\":\"Nat\""), "{ty}");
+    assert_eq!(yes("type next -o type"), "yes\n");
+    assert_eq!(std::fs::read_to_string(shell.path("type")).unwrap(), ty);
+    assert_eq!(yes("equal type nat"), "yes\n");
+
+    for (line, answer, reason) in [
+        ("equal next four", "no\n", "the terms are not equal"),
+        ("type bad", "no\n", ""),
+        ("proof nat four", "no\n", "the statement is not a proposition"),
+    ] {
+        let (out, err) = shell.expect(1, &format!("term {line} {core}"));
+        assert!(out == answer && err.contains(reason), "{line}: {out}{err}");
+    }
+    // Modules that are not accepted answer nothing.
+    let forged = fixture("forged-nat-add.ndjson");
+    let (out, err) = shell.expect(1, &format!("term equal next five {forged}"));
+    assert!(out == "modules refused\n" && err.contains("`Nat.add`"), "{out}{err}");
+    let (_, err) = shell.expect(3, &format!("term type {core} {core}"));
+    assert!(err.contains("not a declaration"), "{err}");
+}
+
 #[test]
 fn proofs_are_checked() {
-    if let Err(error) = Toolchain::find("4.37.1") {
+    if let Err(error) = Toolchain::find("4.37.0") {
         assert!(std::env::var_os("LLVTP_REQUIRE_TOOLCHAINS").is_none(), "{error}");
         eprintln!("SKIPPED: {error}");
         return;
     }
     let shell = Shell::new();
-    shell.expect(0, &format!("import {} -o a.llvtp", fixture("core-4.37.1.ndjson")));
+    shell.expect(0, &format!("import {} -o a.llvtp", fixture("core-4.37.0.ndjson")));
     let line = "check a.llvtp --cross-check --require funext --certificate a.cert";
     let (out, err) = shell.expect(0, line);
     assert!(out.starts_with("accepted\n") && err.is_empty(), "{out}{err}");
-    assert!(out.contains("checker leanchecker 4.37.1") && out.contains("checker nanoda 0.4.31"));
+    for checker in ["leanchecker 4.37.0", "llvtp 0.", "nanoda 0.4.31"] {
+        assert!(out.contains(&format!("\nchecker {checker}")), "{out}");
+    }
     assert!(out.contains("axiom sorryAx") && out.contains("(not permitted, but unused;"), "{out}");
     shell.expect(0, "certificate a.llvtp a.cert");
     let forged = fixture("forged-nat-add.ndjson");
@@ -175,7 +266,7 @@ fn proofs_are_checked() {
     shell.expect(0, "check a.llvtp --no-default-axioms --axiom propext --axiom Quot.sound");
 
     // The certificate is about declarations, not about files.
-    let core = fixture("core-4.37.1.ndjson");
+    let core = fixture("core-4.37.0.ndjson");
     shell.expect(0, &format!("import {core} -o parts.llvtp --module-terms 100"));
     shell.expect(0, "certificate parts.llvtp a.cert");
     let (out, _) = shell.expect(0, "check parts.llvtp --cross-check --max-memory 4M");

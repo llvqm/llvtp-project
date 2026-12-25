@@ -1,15 +1,16 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Display;
-use std::io::{self, BufWriter, Write};
+use std::fs::File;
+use std::io::{self, BufReader, BufWriter, Write};
 use std::time::Duration;
 
-use llvtp_ir::{Decl, Digest, IrError, Library, LinkedId, Meta, encode};
+use llvtp_ir::{ClosedTerm, Decl, Digest, IrError, Library, LinkedId, Meta, encode};
 use llvtp_kernel::{
-    Backend, Backends, Certificate, CheckOptions, Files, LeanChecker, LoadError, LoadOptions,
-    Loaded, Modules, Nanoda, Outcome, Output, Toolchain,
+    BACKENDS, Backends, Certificate, CheckOptions, EnvError, Environment, Files, LoadError,
+    LoadOptions, Loaded, Modules, Outcome, Output, Report, TermError,
 };
 use llvtp_theory::{AuditOptions, Manifest, PermittedAxiom};
-use llvtp4lean::Emitter;
+use llvtp4lean::{Emitter, emit_term};
 
 use crate::args::Args;
 
@@ -20,6 +21,12 @@ pub enum Error {
 
 impl From<LoadError> for Error {
     fn from(error: LoadError) -> Self {
+        failed(error)
+    }
+}
+
+impl From<EnvError> for Error {
+    fn from(error: EnvError) -> Self {
         failed(error)
     }
 }
@@ -41,6 +48,7 @@ pub fn run(mut words: Vec<String>) -> Result<bool> {
         "import" => import(args),
         "export" => export(args),
         "check" => check(args),
+        "term" => term(args),
         "certificate" => certificate(args),
         "info" => info(args),
         "diff" => diff(args),
@@ -160,15 +168,20 @@ fn permitted_axiom(text: &str) -> Result<PermittedAxiom> {
     Ok(PermittedAxiom { name: name.to_owned(), digest })
 }
 
-const BACKENDS: [&str; 2] = ["leanchecker", "nanoda"];
+/// Which checkers to run, and how.
+struct Checks {
+    names: Vec<String>,
+    toolchain: Option<String>,
+    options: CheckOptions,
+}
 
-fn check(mut args: Args) -> Result<bool> {
-    let load = load_options(&mut args)?;
+/// Removes the options that say how to check modules.
+fn checks(args: &mut Args, manifest: &Manifest, default: &str) -> Result<Checks> {
     let mut names = args.values("--backend")?;
     if args.flag("--cross-check") {
         names.extend(BACKENDS.map(str::to_owned));
     } else if names.is_empty() {
-        names.push(BACKENDS[0].to_owned());
+        names.push(default.to_owned());
     }
     names.sort_unstable();
     names.dedup();
@@ -178,8 +191,6 @@ fn check(mut args: Args) -> Result<bool> {
     let no_defaults = args.flag("--no-default-axioms");
     let allow_other_revision = args.flag("--allow-other-revision");
     let timeout = args.value("--timeout")?;
-    let output = args.value("--certificate")?;
-    let inputs = args.files(1)?;
 
     let mut options = CheckOptions { allow_other_revision, ..CheckOptions::default() };
     if let Some(seconds) = timeout {
@@ -190,7 +201,6 @@ fn check(mut args: Args) -> Result<bool> {
     if let Some(name) = names.iter().find(|name| !BACKENDS.contains(&name.as_str())) {
         return Err(Error::Usage(format!("unknown backend {name}")));
     }
-    let manifest = Manifest::lean4();
     let mut axioms: Vec<PermittedAxiom> =
         extra.iter().map(|text| permitted_axiom(text)).collect::<Result<_>>()?;
     if !no_defaults {
@@ -202,21 +212,28 @@ fn check(mut args: Args) -> Result<bool> {
         }
     }
     options.audit = AuditOptions { axioms: Some(axioms), required };
+    Ok(Checks { names, toolchain, options })
+}
 
-    let backends = |meta: &Meta| -> Result<Backends<'_>> {
-        let spec = toolchain.unwrap_or_else(|| meta.producer_version.clone());
-        let toolchain = Toolchain::find(&spec).map_err(failed)?;
-        let start = |name: &String| -> Result<Box<dyn Backend>> {
-            Ok(match name.as_str() {
-                "nanoda" => Box::new(Nanoda::new(toolchain.clone()).map_err(failed)?),
-                _ => Box::new(LeanChecker::new(toolchain.clone()).map_err(failed)?),
-            })
-        };
-        names.iter().map(start).collect()
-    };
+impl Checks {
+    /// Finds the checkers, by default in the toolchain of the first module.
+    fn backends(&self, meta: &Meta) -> Result<Backends<'static>> {
+        let toolchain = self.toolchain.as_ref().unwrap_or(&meta.producer_version);
+        llvtp_kernel::backends(self.names.iter().map(String::as_str), toolchain).map_err(failed)
+    }
+}
+
+fn check(mut args: Args) -> Result<bool> {
+    let load = load_options(&mut args)?;
+    let manifest = Manifest::lean4();
+    let checks = checks(&mut args, &manifest, BACKENDS[0])?;
+    let output = args.value("--certificate")?;
+    let inputs = args.files(1)?;
+
     let limits = load.limits.clone();
     let mut files = Files::new(&manifest, load, &inputs);
-    let report = llvtp_kernel::check(&manifest, &limits, &mut files, backends, &options)?;
+    let backends = |meta: &Meta| checks.backends(meta);
+    let report = llvtp_kernel::check(&manifest, &limits, &mut files, backends, &checks.options)?;
 
     println!("{}", report.outcome);
     println!("module {}", report.module);
@@ -236,14 +253,92 @@ fn check(mut args: Args) -> Result<bool> {
             println!("axiom {name} {digest} ({status}; {uses} dependents)");
         }
     }
-    for diagnostic in &report.diagnostics {
-        eprintln!("llvtp: {diagnostic}");
-    }
+    show_diagnostics(&report);
     if let (Some(path), Some(certificate)) = (output, &report.certificate) {
         Output::save(&path, certificate.to_string().as_bytes())
             .map_err(|error| in_file(&path, error))?;
     }
     Ok(report.outcome == Outcome::Accepted)
+}
+
+/// Reads a term from a file, or from standard input for `-`.
+fn read_term(environment: &Environment, path: &str) -> Result<ClosedTerm> {
+    let term = if path == "-" {
+        environment.read_term(io::stdin().lock())
+    } else {
+        let file = File::open(path).map_err(|error| in_file(path, error))?;
+        environment.read_term(BufReader::new(file))
+    };
+    term.map_err(|error| in_file(path, error))
+}
+
+/// Answers a question about terms after checking the modules they use.
+fn term(mut args: Args) -> Result<bool> {
+    let load = load_options(&mut args)?;
+    let manifest = Manifest::lean4();
+    let checks = checks(&mut args, &manifest, "llvtp")?;
+    let output = args.value("-o")?;
+    let mut words = args.files(1)?;
+    let question = words.remove(0);
+    let count = match question.as_str() {
+        "type" => 1,
+        "proof" | "equal" => 2,
+        _ => return Err(Error::Usage(format!("unknown question {question}"))),
+    };
+    if words.len() <= count {
+        let expected = format!("term {question} needs {count} terms and the modules they use");
+        return Err(Error::Usage(expected));
+    }
+    if output.is_some() && question != "type" {
+        return Err(Error::Usage(format!("term {question} does not write a file")));
+    }
+    let files = words.split_off(count);
+
+    let mut environment = Environment::new(manifest, load);
+    let terms: Vec<ClosedTerm> =
+        words.iter().map(|path| read_term(&environment, path)).collect::<Result<_>>()?;
+    environment.load_files(files)?;
+    let report = environment.check_with(|meta| checks.backends(meta), &checks.options)?;
+    if report.outcome != Outcome::Accepted {
+        println!("modules {}", report.outcome);
+        show_diagnostics(&report);
+        return Ok(false);
+    }
+    let timeout = checks.options.timeout;
+    let answer = match (question.as_str(), &terms[..]) {
+        ("type", [term]) => environment.check_type(&report, term, timeout).map(Some),
+        ("proof", [statement, proof]) => {
+            environment.check_proof(&report, statement, proof, timeout).map(|()| None)
+        }
+        (_, [left, right]) => environment.check_defeq(&report, left, right, timeout).map(|()| None),
+        _ => unreachable!("counted above"),
+    };
+    let ty = match answer {
+        Ok(ty) => ty,
+        Err(TermError::Environment(error)) => return Err(error.into()),
+        Err(error) => {
+            println!("{}", if matches!(error, TermError::Wrong(_)) { "no" } else { "no answer" });
+            eprintln!("llvtp: {error}");
+            return Ok(false);
+        }
+    };
+    match (ty, output) {
+        (Some(ty), Some(path)) => {
+            let mut text = Vec::new();
+            emit_term(&ty, &mut text).map_err(failed)?;
+            Output::save(&path, &text).map_err(|error| in_file(&path, error))?;
+            println!("yes");
+        }
+        (Some(ty), None) => emit_term(&ty, &mut io::stdout().lock()).map_err(failed)?,
+        (None, _) => println!("yes"),
+    }
+    Ok(true)
+}
+
+fn show_diagnostics(report: &Report) {
+    for diagnostic in &report.diagnostics {
+        eprintln!("llvtp: {diagnostic}");
+    }
 }
 
 fn certificate(mut args: Args) -> Result<bool> {

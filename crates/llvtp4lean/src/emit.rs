@@ -5,8 +5,8 @@ use std::hash::{BuildHasher, Hash, RandomState};
 use std::io::{self, Write};
 
 use llvtp_ir::{
-    BinderInfo, Decl, Expr, ExprId, Head, Hints, InductiveBlock, Level, Limits, Meta, Module, Name,
-    NameId, QuotKind, Safety,
+    BinderInfo, ClosedTerm, Decl, Expr, ExprId, Head, Hints, InductiveBlock, Level, Limits, Meta,
+    Module, Name, NameId, QuotKind, Safety,
 };
 
 use crate::SOURCE_FORMAT;
@@ -56,6 +56,11 @@ impl From<io::Error> for EmitError {
 pub fn emit(module: &Module, out: &mut impl Write) -> Result<(), EmitError> {
     let mut emitter = Emitter::new(out, &Limits::default());
     emitter.module(module)
+}
+
+/// Writes a single term, so that [`crate::read_term`] can read it.
+pub fn emit_term(term: &ClosedTerm, out: &mut impl Write) -> Result<(), EmitError> {
+    Emitter::new(out, &Limits::default()).module(term.tables())
 }
 
 /// Writes modules one after another as a single export.

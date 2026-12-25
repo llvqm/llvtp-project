@@ -6,33 +6,36 @@ provers, in the way LLVM is a common layer below compilers. Its first goal is a
 identifiable and checkable when the prover that wrote it has moved on.
 
 It stores Lean 4 exports in canonical, content-addressed modules and checks them with
-existing Lean kernels. All of Lean's `Init`, `Std` and `Lean` libraries can be stored
-and checked within 1 GiB of memory, not counting the checkers.
+its own type checker, with existing Lean kernels, or with all of them. The
+[checker](docs/lean4-checker.md) is written in Rust and needs no Lean installation. It
+checks Lean's `Init`, `Std` and `Lean` libraries together in 10 seconds on a 10-core
+Mac.
 
-Since version 0.3 the container format, the theory revisions and the C interface are
-frozen as **ABI 1.0**. LLVTP has no type checker of its own yet.
+Since version 0.4 the container format, the theory revisions and the C interface are
+frozen as **ABI 1.0**. It is tested with Lean 4.35.0, 4.36.0 and 4.37.0.
 
 ```
 Lean 4 export ──> llvtp4lean ──> LLVTP IR ──> .llvtp container
                                     │
                                   audit      axioms and built-in constants
                                     │
-                        ┌───────────┴───────────┐
-                   leanchecker               nanoda
+                        ┌───────────┼───────────┐
+                   leanchecker    llvtp      nanoda
 ```
 
 ## Use
 
-Rust 1.100 or later is needed to build, and an
+Rust 1.100 or later is needed to build. An
 [elan](https://github.com/leanprover/elan) toolchain of Lean 4.35.0, 4.36.0 or
-4.37.1 to check proofs.
+4.37.0 is needed to export proofs from Lean, and for the checkers `leanchecker` and
+`nanoda`, which come with it.
 
 ```bash
 cargo build --release
 ```
 
 ```bash
-scripts/lean_export.sh 4.37.1 funext.ndjson Init funext
+scripts/lean_export.sh 4.37.0 funext.ndjson Init funext
 ```
 
 ```bash
@@ -43,8 +46,15 @@ target/release/llvtp import funext.ndjson -o funext.llvtp
 target/release/llvtp check funext.llvtp --cross-check --require funext
 ```
 
+`--backend llvtp` instead of `--cross-check` runs only the checker that is built in.
+
 A library can be spread over several files. See
 [how libraries build on each other](docs/lean4-profile.md#libraries-that-build-on-each-other).
+
+`llvtp term` answers
+[questions about single terms](docs/lean4-checker.md#questions-about-single-terms): what
+type a term has, whether a proof proves a statement, and whether two terms are equal by
+definition.
 
 `llvtp help` lists all commands. Programs can use the C interface in
 [llvtp.h](crates/llvtp-capi/include/llvtp.h).
@@ -55,8 +65,7 @@ Lean's kernel evaluates `Nat.add` and some other constants with built-in code
 that it selects by name, and it takes axioms as given. That is fine for files
 that Lean itself wrote. For a file from somewhere else it is not:
 [forged-nat-add.ndjson](tests/fixtures/forged-nat-add.ndjson) redefines `Nat.add`
-and proves both `1 + 1 = 2` and `1 + 1 = 1`, and both `leanchecker` and `nanoda`
-accept it. LLVTP compares such constants and axioms with
+and proves both `1 + 1 = 2` and `1 + 1 = 1`, and every checker accepts it. LLVTP compares such constants and axioms with
 [pinned digests](docs/theory-abi.md#pins) first, and refuses the file.
 
 ## Documentation
@@ -66,6 +75,7 @@ accept it. LLVTP compares such constants and axioms with
 - [Theory ABI](docs/theory-abi.md): revisions, pins, axioms, certificates, revocation
 - [Kernel ABI](docs/kernel-abi.md): the C interface
 - [Lean 4 profile](docs/lean4-profile.md): how Lean exports are read and checked
+- [LLVTP's own checker](docs/lean4-checker.md): how it follows Lean, and questions about terms
 - [Kernel audit](docs/lean4-audit.md): how the kernels of Lean 4.35.0 to 4.37.1 differ
 - [Trust boundary](docs/trust-boundary.md): what an accepted module rests on
 - [Roadmap](docs/roadmap.md)

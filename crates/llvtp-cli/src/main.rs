@@ -12,6 +12,9 @@ Usage: llvtp COMMAND
   import EXPORT -o FILE [OPTIONS]    Convert a Lean export (or `-`) to modules
   export FILE... [-o EXPORT]         Convert modules back to one Lean export
   check FILE... [OPTIONS]            Check all proofs
+  term type TERM FILE... [-o TYPE]   Check a term and write its type
+  term proof STATEMENT PROOF FILE... Check a proof of a statement
+  term equal TERM TERM FILE...       Check that terms are equal by definition
   certificate FILE... CERTIFICATE    Check that a certificate still applies
   info FILE... [--decl NAME]...      Describe modules or some declarations
   diff OLD NEW                       Compare the declarations of two files
@@ -19,6 +22,9 @@ Usage: llvtp COMMAND
 A FILE holds modules or is a Lean export. Several files are read as one
 library, in the order given, so what a module imports must come before it.
 `info` and `diff` also work if imports are missing.
+
+A TERM is a file with a Lean export that has no declarations; the last term in
+it is the one that is meant. The modules it uses are checked first.
 
 Options of all commands:
   --max-memory SIZE                  Memory for tables, such as 512M or 2G
@@ -30,19 +36,20 @@ Options of `import`:
   --module-terms N                   Start a new module after N terms
                                      (default 262144)
 
-Options of `check`:
-  --backend leanchecker|nanoda       Checker to use; may be repeated
+Options of `check` and `term`:
+  --backend leanchecker|nanoda|llvtp Checker to use; may be repeated
+                                     (default leanchecker, for `term` llvtp)
   --cross-check                      Use all checkers and require agreement
-  --toolchain VERSION|DIR            Lean toolchain that provides the checkers;
-                                     by default the one that produced the first
-                                     module
+  --toolchain VERSION|DIR            Lean toolchain that provides leanchecker
+                                     and nanoda; by default the one that
+                                     produced the first module
   --require NAME                     Fail unless this constant is present
   --axiom NAME[=DIGEST]              Permit another axiom
   --no-default-axioms                Permit only axioms given with --axiom
   --allow-other-revision             Accept even if no checker implements the
                                      modules' own theory revision
   --timeout SECONDS                  Time limit for each checker (default 600)
-  --certificate FILE                 Write a certificate if accepted
+  --certificate FILE                 Write a certificate if accepted (`check`)
 
 Exit status: 0 success, 1 not accepted or different, 2 usage error, 3 other error.
 ";

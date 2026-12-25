@@ -429,6 +429,16 @@ impl ModuleBuilder {
         Ok(())
     }
 
+    /// One more than the largest unbound variable of a term, or zero.
+    pub(crate) fn loose(&self, term: ExprId) -> Result<u32, IrError> {
+        self.expr_ok(term)?;
+        Ok(self.loose[term.index()])
+    }
+
+    pub(crate) fn into_tables(self) -> Tables {
+        self.tables
+    }
+
     /// Finishes the module, dropping unused nodes and renumbering the rest
     /// into canonical order.
     pub fn finish(self, meta: Meta) -> Module {
@@ -497,7 +507,7 @@ const UNSEEN: u32 = u32::MAX;
 /// Renumbers tables by first occurrence: declarations are visited in order,
 /// their fields in the order of [`crate::layout`], and every node after the
 /// nodes it refers to.
-struct Canonicalizer<'a> {
+pub(crate) struct Canonicalizer<'a> {
     old: &'a Tables,
     new: Tables,
     strings: Vec<u32>,
@@ -510,7 +520,7 @@ struct Canonicalizer<'a> {
 }
 
 impl<'a> Canonicalizer<'a> {
-    fn new(old: &'a Tables) -> Self {
+    pub fn new(old: &'a Tables) -> Self {
         let mut names = vec![UNSEEN; old.names.len()];
         let mut levels = vec![UNSEEN; old.levels.len()];
         names[0] = 0;
@@ -528,6 +538,10 @@ impl<'a> Canonicalizer<'a> {
             exprs: vec![UNSEEN; old.exprs.len()],
             pending: Vec::new(),
         }
+    }
+
+    pub fn into_tables(self) -> Tables {
+        self.new
     }
 
     fn is_identity(&self) -> bool {
@@ -656,7 +670,7 @@ impl<'a> Canonicalizer<'a> {
         LevelsId(self.level_lists[id.index()])
     }
 
-    fn expr(&mut self, id: ExprId) -> ExprId {
+    pub fn expr(&mut self, id: ExprId) -> ExprId {
         self.pending.push((id, false));
         while let Some((current, ready)) = self.pending.pop() {
             if self.exprs[current.index()] != UNSEEN {

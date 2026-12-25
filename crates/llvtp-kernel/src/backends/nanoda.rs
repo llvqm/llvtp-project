@@ -57,7 +57,7 @@ impl Backend for Nanoda {
         Self::CAPABILITIES
     }
 
-    fn check(&self, job: &Job<'_>) -> Verdict {
+    fn check(&self, job: &Job<'_>, _revision: u32) -> Verdict {
         let export = match job.lean_export() {
             Ok(path) => path,
             Err(error) => return Verdict::Inconclusive(error),

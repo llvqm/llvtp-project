@@ -54,13 +54,17 @@ typedef int32_t llvtp_status;
 /* A checker or toolchain is not installed, or its name is unknown. */
 #define LLVTP_E_UNAVAILABLE 9
 /* Modules do not fit together: an import is missing or is not what the module
- * was made for, a constant is declared twice, or the theories differ. */
+ * was made for, a constant is declared twice, or the theories differ. Or a term
+ * has a constant that the modules do not declare, or belongs to another theory
+ * revision than they do. */
 #define LLVTP_E_LINK 10
 
 /* Outcomes of a check other than acceptance. */
-/* A checker found an incorrect declaration. */
+/* A checker found an incorrect declaration. For a question about terms, the
+ * answer is no. */
 #define LLVTP_E_REJECTED 16
-/* The audit found a violation, such as an axiom that is not permitted. */
+/* The audit found a violation, such as an axiom that is not permitted, or a
+ * term rests on such an axiom. */
 #define LLVTP_E_REFUSED 17
 /* No given checker implements the modules' theory revision without known gaps. */
 #define LLVTP_E_UNSUPPORTED 18
@@ -119,12 +123,13 @@ typedef struct llvtp_axiom_v1 {
 typedef struct llvtp_check_options_v1 {
     uint32_t struct_size;
     uint32_t flags;
-    /* Checkers to run: "leanchecker", "nanoda". All must accept. If there are
-     * none, leanchecker is used. */
+    /* Checkers to run: "leanchecker", "llvtp", "nanoda". All must accept. If
+     * there are none, leanchecker is used. */
     const llvtp_str *backends;
     size_t backend_count;
-    /* Version or directory of the Lean toolchain that provides the checkers.
-     * If empty, the version that produced the first module. */
+    /* Version or directory of the Lean toolchain that provides leanchecker and
+     * nanoda. If empty, the version that produced the first module. The checker
+     * llvtp is part of the library and needs no toolchain. */
     llvtp_str toolchain;
     /* Axioms permitted in addition to the theory's defaults. */
     const llvtp_axiom_v1 *axioms;
@@ -134,6 +139,12 @@ typedef struct llvtp_check_options_v1 {
     size_t required_count;
     uint64_t timeout_ms; /* for each checker; 0 for the default */
 } llvtp_check_options_v1;
+
+typedef struct llvtp_term_options_v1 {
+    uint32_t struct_size;
+    uint32_t flags; /* must be 0 */
+    uint64_t timeout_ms; /* 0 for the default */
+} llvtp_term_options_v1;
 
 /* Checker capabilities. */
 #define LLVTP_CAP_REPORTS_COUNT 1u
@@ -185,10 +196,53 @@ llvtp_status llvtp_export_file_v1(llvtp_env *env, uint32_t format, llvtp_str pat
  * Returns LLVTP_OK only if everything was accepted. For the outcomes
  * LLVTP_E_REJECTED to LLVTP_E_INCONCLUSIVE, `*out` is a report that says why;
  * for other errors it is NULL and the environment has the messages. This call
- * starts external programs and can take long.
+ * can take long, and starts external programs unless llvtp is the only checker.
  */
 llvtp_status llvtp_check_v1(llvtp_env *env, const llvtp_check_options_v1 *options,
                             llvtp_report **out);
+
+/*
+ * Questions about single terms, which may use the constants of the modules in
+ * an environment.
+ *
+ * The modules themselves are taken for granted. `report` therefore has to come
+ * from a check that accepted exactly the declarations that the environment has
+ * now, by whatever checkers; otherwise the result is LLVTP_E_STATE. A term must
+ * not rest on axioms other than those that this check permitted, or the result
+ * is LLVTP_E_REFUSED. `options` may be NULL.
+ *
+ * With LLVTP_FORMAT_LEAN4_EXPORT, a term is written like an export without
+ * declarations: the metadata, then names, levels and terms, of which the last
+ * one is meant. Its constants must be declared by the modules, and it must
+ * belong to the same revision of the theory, or the result is LLVTP_E_LINK.
+ * Variables must be bound within the term. Universe parameters are not
+ * declared; the same name means the same parameter in both terms. The format
+ * LLVTP_FORMAT_CONTAINER has no single terms and gives LLVTP_E_ARGUMENT.
+ *
+ * Each function returns LLVTP_OK only if the answer is yes, LLVTP_E_REJECTED if
+ * it is no, and LLVTP_E_INCONCLUSIVE if there is none. The environment has the
+ * messages. The checker llvtp gives the answers; if it does not implement the
+ * theory revision or is revoked for it, the result is LLVTP_E_UNSUPPORTED or
+ * LLVTP_E_REVOKED. The first question about an environment takes longer,
+ * because all modules have to be read.
+ */
+
+/* Checks a term and writes its type to `out`, in the same format. The type is
+ * correct, but otherwise unspecified: any type that is equal by definition can
+ * be returned, and names of bound variables are not kept. */
+llvtp_status llvtp_check_type_v1(llvtp_env *env, const llvtp_report *report,
+                                 const llvtp_term_options_v1 *options, uint32_t format,
+                                 llvtp_str term, llvtp_buf *out);
+
+/* Checks that `statement` is a proposition and that `proof` proves it. */
+llvtp_status llvtp_check_proof_v1(llvtp_env *env, const llvtp_report *report,
+                                  const llvtp_term_options_v1 *options, uint32_t format,
+                                  llvtp_str statement, llvtp_str proof);
+
+/* Checks that two terms have the same type and are equal by definition. */
+llvtp_status llvtp_check_defeq_v1(llvtp_env *env, const llvtp_report *report,
+                                  const llvtp_term_options_v1 *options, uint32_t format,
+                                  llvtp_str left, llvtp_str right);
 
 /* The status that llvtp_check_v1 returned with the report. */
 llvtp_status llvtp_report_outcome_v1(const llvtp_report *report, llvtp_status *out);

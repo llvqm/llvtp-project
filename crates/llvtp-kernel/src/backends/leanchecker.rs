@@ -36,7 +36,7 @@ impl Backend for LeanChecker {
         Self::CAPABILITIES
     }
 
-    fn check(&self, job: &Job<'_>) -> Verdict {
+    fn check(&self, job: &Job<'_>, _revision: u32) -> Verdict {
         let path = match job.lean_export() {
             Ok(path) => path,
             Err(error) => return Verdict::Inconclusive(error),

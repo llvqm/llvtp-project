@@ -15,6 +15,8 @@ pub enum LoadError {
     Import(ImportError),
     /// There is no module at all.
     Nothing,
+    /// The modules are too large for LLVTP's own checker.
+    TooLarge(String),
     InFile {
         path: PathBuf,
         error: Box<LoadError>,
@@ -38,6 +40,7 @@ impl fmt::Display for LoadError {
             Self::Ir(error) => write!(f, "{error}"),
             Self::Import(error) => write!(f, "{error}"),
             Self::Nothing => write!(f, "there is no module"),
+            Self::TooLarge(what) => write!(f, "{what}"),
             Self::InFile { path, error } => write!(f, "{}: {error}", path.display()),
         }
     }

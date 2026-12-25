@@ -4,11 +4,14 @@
 |---|---|---|---|---|
 | 4.35.0 | 1 | implements it | 0.4.19 | 1, with a gap |
 | 4.36.0 | 1 | implements it | 0.4.17 | 1, with a gap |
-| 4.37.1 | 3 | implements it | 0.4.31 | 1 |
+| 4.37.0 | 3 | implements it | 0.4.31 | 1 |
 
 The [audit](lean4-audit.md) explains the revisions and the gap. `nanoda` alone is
-enough only for modules of revision 1 and only in version 0.4.31. Next to
-`leanchecker`, every version counts.
+enough only for modules of revision 1 and only in version 0.4.31. Next to another
+checker, every version counts. [LLVTP's own checker](lean4-checker.md), named `llvtp`,
+implements both revisions.
+
+Other releases, including 4.37.1, are not known to LLVTP. Their exports are refused.
 
 ## Reading exports
 
@@ -85,8 +88,9 @@ Found with the versions above:
 
 ## Checkers
 
-Both run as separate processes with a time limit and an environment that contains
-only their own toolchain.
+`llvtp` is part of LLVTP and has [a page of its own](lean4-checker.md). The other two
+run as separate processes with a time limit and an environment that contains only their
+own toolchain.
 
 They read all modules as one export, from a temporary file that LLVTP writes from
 the IR and deletes after the check. It is as large as Lean's own export, 744 MB for `Init`,
@@ -96,6 +100,12 @@ the IR and deletes after the check. It is as large as Lean's own export, 744 MB 
 of built-in constants. It also accepts an export without declarations. It prints
 its acceptance line even if a later comparison of the quotient constants fails, so
 both the exit status and the exact output are required.
+
+It adds declarations in the order in which it needs them, and this can fail for a
+correct library: if the first one that uses `Quot.lift` does not mention `Quot`, it
+rejects the quotient constants. This is a matter of `leanchecker` and not of the
+kernel. We have seen it only with small examples made by hand, never with an export of
+Lean's libraries.
 
 **nanoda** is an independent implementation. It checks axioms by name only and
 has the same gap for built-in constants. It reports how many constants it checked,
@@ -109,10 +119,10 @@ Version 0.4.31 accepts it at once and implements revision 1 as well, so it can b
 in a second run:
 
 ```bash
-llvtp check Init.llvtp Std.llvtp Lean.llvtp --backend nanoda --toolchain 4.37.1
+llvtp check Init.llvtp Std.llvtp Lean.llvtp --backend nanoda --toolchain 4.37.0
 ```
 
-The files `tests/fixtures/forged-*.ndjson` demonstrate the gaps. Both checkers
+The files `tests/fixtures/forged-*.ndjson` demonstrate the gaps. All checkers
 accept them, and the [audit](theory-abi.md#audit) refuses them.
 
 ## Size
@@ -127,8 +137,8 @@ resident size.
 | `Std` | 562 MB | 42,607 | 66 MB | 7 s | 720 MB |
 | `Lean` | 742 MB | 63,495 | 46 MB | 9 s | 730 MB |
 
-Checking all 171,710 constants takes 96 s with `leanchecker` 4.35.0 and 28 s with
-`nanoda` 0.4.31 with 5 threads.
+Checking all 171,710 constants takes 96 s with `leanchecker` 4.35.0, 28 s with
+`nanoda` 0.4.31 with 5 threads, and 10 s with `llvtp` with 8 threads.
 
 ## Memory
 
@@ -140,7 +150,9 @@ each constant.
 
 It does not cover
 
-- **the checkers.** They hold everything at once and need more than LLVTP.
+- **the external checkers.** They hold everything at once and need more than LLVTP.
+  For `llvtp` the modules are counted, but not what it makes
+  [while checking](lean4-checker.md#limits).
 - **memory that is free but not returned to the system.** This matters on macOS,
   whose allocator keeps large blocks. All of `Lean` can be imported with
   `--max-memory 256M`, but the process then grows to 680 MB. With

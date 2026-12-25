@@ -3,6 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// The Lean releases that the ABI is tested with.
+const VERSIONS: [&str; 3] = ["4.35.0", "4.36.0", "4.37.0"];
+
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -41,6 +44,21 @@ fn c_client_of_abi_1_0_works() {
     c_client("smoke-1.0", &root().join("../../tests/abi/1.0"));
 }
 
+fn symbols(path: &str) -> Vec<String> {
+    let text = std::fs::read_to_string(root().join(path)).unwrap();
+    text.lines().filter(|line| !line.starts_with('#')).map(str::to_owned).collect()
+}
+
+/// Whatever a client of ABI 1.0 can use still exists, with the same values.
+#[test]
+fn symbols_of_abi_1_0_are_kept() {
+    let (recorded, now) = (symbols("../../tests/abi/1.0/v1.symbols"), symbols("abi/v1.symbols"));
+    assert!(recorded.len() > 30);
+    for symbol in recorded {
+        assert!(now.contains(&symbol), "{symbol} is gone");
+    }
+}
+
 fn c_client(name: &str, include: &Path) {
     let dir = library_dir();
     let program = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -54,18 +72,25 @@ fn c_client(name: &str, include: &Path) {
         .arg(&program));
     let scratch = llvtp4lean::TempDir::new().unwrap();
     let fixtures = root().join("../../tests/fixtures");
-    let installed = llvtp_kernel::Toolchain::find("4.37.1");
-    if std::env::var_os("LLVTP_REQUIRE_TOOLCHAINS").is_some() {
-        installed.as_ref().unwrap();
-    }
-    if let Err(error) = &installed {
-        eprintln!("SKIPPED checking proofs: {error}");
-    }
-    run(Command::new(program)
-        .arg(fixtures.join("core-4.37.1.ndjson"))
-        .arg(fixtures.join("forged-nat-add.ndjson"))
-        .arg(if installed.is_ok() { "4.37.1" } else { "-" })
-        .arg(scratch.path().join("scratch.llvtp")));
+    std::thread::scope(|scope| {
+        for version in VERSIONS {
+            let (program, scratch, fixtures) = (&program, &scratch, &fixtures);
+            scope.spawn(move || {
+                let installed = llvtp_kernel::Toolchain::find(version);
+                if std::env::var_os("LLVTP_REQUIRE_TOOLCHAINS").is_some() {
+                    installed.as_ref().unwrap();
+                }
+                if let Err(error) = &installed {
+                    eprintln!("SKIPPED checking proofs: {error}");
+                }
+                run(Command::new(program)
+                    .arg(fixtures.join(format!("core-{version}.ndjson")))
+                    .arg(fixtures.join("forged-nat-add.ndjson"))
+                    .arg(if installed.is_ok() { version } else { "-" })
+                    .arg(scratch.path().join(version)));
+            });
+        }
+    });
 }
 
 #[test]
@@ -86,16 +111,15 @@ fn abi_matches_its_record() {
     if !cfg!(target_os = "macos") {
         arguments.push("--defined-only");
     }
-    let symbols = run(Command::new("nm").args(arguments).arg(library(&library_dir())));
-    let mut functions: Vec<String> = (symbols.lines())
+    let listed = run(Command::new("nm").args(arguments).arg(library(&library_dir())));
+    let mut functions: Vec<String> = (listed.lines())
         .filter_map(|line| line.split_whitespace().last())
         .map(|name| if cfg!(target_os = "macos") { &name[1..] } else { name })
         .map(|name| format!("function {name}"))
         .collect();
     functions.sort_unstable();
     let found: Vec<String> = statuses.chain(functions.iter().cloned()).collect();
-    let recorded = std::fs::read_to_string(root().join("abi/v1.symbols")).unwrap();
-    let recorded: Vec<&str> = recorded.lines().filter(|line| !line.starts_with('#')).collect();
+    let recorded = symbols("abi/v1.symbols");
     assert_eq!(found, recorded, "found:\n{}", found.join("\n"));
 
     // The header declares the same things.

@@ -3,9 +3,9 @@ use std::path::Path;
 
 use llvtp_ir::{IrError, Library, Limits, Module, ModuleDigests, decode, encode};
 use llvtp_theory::Manifest;
-use llvtp4lean::{Emitter, ImportError, ImportErrorKind, Importer, emit};
+use llvtp4lean::{Emitter, ImportError, ImportErrorKind, Importer, emit, emit_term, read_term};
 
-const VERSIONS: [&str; 3] = ["4.35.0", "4.36.0", "4.37.1"];
+const VERSIONS: [&str; 3] = ["4.35.0", "4.36.0", "4.37.0"];
 
 fn fixture(version: &str) -> String {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
@@ -262,7 +262,7 @@ fn memory_is_limited() {
 
 #[test]
 fn sources_are_not_mixed() {
-    let [old, new] = ["4.36.0", "4.37.1"].map(|version| read(&fixture(version)).unwrap());
+    let [old, new] = ["4.36.0", "4.37.0"].map(|version| read(&fixture(version)).unwrap());
     let mut emitter = Emitter::new(Vec::new(), &Limits::default());
     emitter.module(&old).unwrap();
     let error = emitter.module(&new).unwrap_err();
@@ -271,7 +271,7 @@ fn sources_are_not_mixed() {
 
 #[test]
 fn fixtures_cover_the_format() {
-    let kinds: BTreeSet<String> = (fixture("4.37.1").lines())
+    let kinds: BTreeSet<String> = (fixture("4.37.0").lines())
         .map(|line| {
             let value: serde_json::Value = serde_json::from_str(line).unwrap();
             let keys = value.as_object().unwrap().keys();
@@ -310,7 +310,7 @@ fn fixtures_cover_the_format() {
 
 #[test]
 fn string_literals_survive() {
-    let meta = fixture("4.37.1").lines().next().unwrap().to_owned();
+    let meta = fixture("4.37.0").lines().next().unwrap().to_owned();
     // The type is wrong on purpose: importing does not check proofs.
     let source = format!(
         "{meta}\n{}\n",
@@ -346,7 +346,7 @@ fn equal_declarations_have_equal_semantic_digests_across_versions() {
 }
 
 fn import_error(edit: impl FnOnce(&mut Vec<String>)) -> ImportError {
-    let mut lines: Vec<String> = fixture("4.37.1").lines().map(str::to_owned).collect();
+    let mut lines: Vec<String> = fixture("4.37.0").lines().map(str::to_owned).collect();
     edit(&mut lines);
     read(&(lines.join("\n") + "\n")).unwrap_err()
 }
@@ -385,12 +385,12 @@ fn malformed_exports_are_rejected() {
     let error =
         import_error(|lines| lines[0] = lines[0].replace("3.1.0\"},\"lean", "3.2.0\"},\"lean"));
     assert!(matches!(error.kind, Kind::UnsupportedFormat { .. }), "{error}");
-    let error = import_error(|lines| lines[0] = lines[0].replace("6be762c", "0000000"));
+    let error = import_error(|lines| lines[0] = lines[0].replace("8ace68f", "0000000"));
     assert!(matches!(error.kind, Kind::UnknownProducer { .. }), "{error}");
 
     // Leaving out any one record breaks a later reference or the numbering,
     // unless nothing after it uses it.
-    let source = fixture("4.37.1");
+    let source = fixture("4.37.0");
     let nat = source.lines().position(|line| line.starts_with("{\"inductive\"")).unwrap();
     let error = import_error(|lines| drop(lines.remove(nat)));
     assert!(matches!(error.kind, Kind::Ir(llvtp_ir::IrError::UnknownConstant { .. })), "{error}");
@@ -398,10 +398,41 @@ fn malformed_exports_are_rejected() {
 
 #[test]
 fn unterminated_exports_are_rejected() {
-    let source = fixture("4.37.1");
+    let source = fixture("4.37.0");
     assert!(matches!(read("").unwrap_err().kind, ImportErrorKind::Record(_)));
     let cut = &source[..source.len() - 1];
     assert!(matches!(read(cut).unwrap_err().kind, ImportErrorKind::Unterminated));
     let cut = &source[..source.len() / 2];
     assert!(matches!(read(cut).unwrap_err().kind, ImportErrorKind::Unterminated));
+}
+
+/// Every line with a term, taken as the last one, is a term by itself.
+#[test]
+fn single_terms_round_trip() {
+    let read = |text: &str| read_term(&Manifest::lean4(), &Limits::default(), text.as_bytes());
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/abi/1.0");
+    let (mut closed, mut open) = (0, 0);
+    for name in ["statement.ndjson", "proof.ndjson"] {
+        let text = std::fs::read_to_string(dir.join(name)).unwrap();
+        let ends = text.match_indices('\n').map(|(at, _)| at + 1);
+        for end in ends.filter(|end| text[..*end].lines().last().unwrap().contains("\"ie\"")) {
+            let term = match read(&text[..end]) {
+                Ok(term) => term,
+                Err(error) => {
+                    assert!(error.to_string().contains("unbound variable"), "{error}");
+                    open += 1;
+                    continue;
+                }
+            };
+            let mut written = Vec::new();
+            emit_term(&term, &mut written).unwrap();
+            let again = read(std::str::from_utf8(&written).unwrap()).unwrap();
+            assert_eq!(again, term);
+            closed += 1;
+        }
+    }
+    assert!(closed > 20 && open > 5, "{closed} {open}");
+    // Declarations and what is written for them are not terms.
+    let error = read(&fixture("4.37.0")).unwrap_err();
+    assert!(error.to_string().contains("not a declaration"), "{error}");
 }

@@ -2,9 +2,10 @@ use std::fmt;
 use std::time::Duration;
 
 use llvtp_ir::{Digest, IrError, Library, Limits, Meta};
+use llvtp_lean4_checker::{Loader, Program};
 use llvtp_theory::{AuditOptions, AuditReport, Auditor, Manifest};
 
-use crate::backend::{Backend, Job, LeanExport, Verdict};
+use crate::backend::{Backend, Form, Job, LeanExport, Verdict};
 use crate::cert::{Certificate, CertifiedChecker};
 use crate::source::{LoadError, Loaded, Modules};
 
@@ -89,8 +90,8 @@ pub type Backends<'a> = Vec<Box<dyn Backend + 'a>>;
 
 /// Audits modules and has every checker check all of them together.
 ///
-/// The modules are read, audited and written out for the checkers one at a
-/// time. `backends` chooses the checkers when the first module is known.
+/// The modules are read, audited and prepared for the checkers one at a time.
+/// `backends` chooses the checkers when the first module is known.
 pub fn check<'b, E: From<LoadError>>(
     manifest: &Manifest,
     limits: &Limits,
@@ -105,7 +106,14 @@ pub fn check<'b, E: From<LoadError>>(
     let checkers = qualify_all(manifest, meta.theory_revision, &backends, options);
 
     let mut auditor = Auditor::new(manifest, &options.audit);
-    let mut export = LeanExport::create(limits).map_err(|error| error.to_string());
+    let reads = |form| backends.iter().any(|backend| backend.form() == form);
+    let unused = || "no checker needs it".to_owned();
+    let mut export = if reads(Form::LeanExport) {
+        LeanExport::create(limits).map_err(|error| error.to_string())
+    } else {
+        Err(unused())
+    };
+    let mut loader = if reads(Form::Program) { Ok(Loader::new(usize::MAX)) } else { Err(unused()) };
     let mut next = Some(first);
     while let Some(Loaded { module, digests, first }) = next {
         auditor.module(&module, &digests, &library, first);
@@ -114,8 +122,13 @@ pub fn check<'b, E: From<LoadError>>(
                 Ok(()) => Ok(export),
                 Err(error) => Err(error.to_string()),
             });
+            loader = loader.and_then(|mut loader| match loader.add(&module) {
+                Ok(()) => Ok(loader),
+                Err(error) => Err(error.to_string()),
+            });
         }
-        let held = export.as_ref().map_or(0, LeanExport::memory);
+        let held = export.as_ref().map_or(0, LeanExport::memory)
+            + loader.as_ref().map_or(0, Loader::memory);
         if library.memory() + modules.memory() + held + module.memory() > limits.memory {
             let error = IrError::Limit { what: "memory", limit: limits.memory };
             return Err(LoadError::Ir(error).into());
@@ -152,6 +165,7 @@ pub fn check<'b, E: From<LoadError>>(
     let axioms: Vec<String> = audited.axioms.iter().map(|axiom| axiom.name.clone()).collect();
     let job = &Job {
         lean_export: export.and_then(|export| export.finish().map_err(|error| error.to_string())),
+        program: loader.map(Program::from),
         constant_count: library.constant_count(),
         axioms: &axioms,
         timeout: options.timeout,
@@ -159,8 +173,9 @@ pub fn check<'b, E: From<LoadError>>(
     // The checkers need the memory more.
     drop(library);
     let verdicts: Vec<Verdict> = std::thread::scope(|scope| {
-        let running: Vec<_> =
-            backends.iter().map(|backend| scope.spawn(move || backend.check(job))).collect();
+        let running: Vec<_> = (backends.iter().zip(&checkers))
+            .map(|(backend, checker)| scope.spawn(|| backend.check(job, checker.revision)))
+            .collect();
         (running.into_iter())
             .map(|thread| {
                 thread.join().unwrap_or_else(|_| Verdict::Inconclusive("checker panicked".into()))
@@ -225,7 +240,7 @@ fn qualify_all(
 
 /// Decides for which revision a checker's answer counts: the modules' own if it
 /// follows that, otherwise the latest that it does.
-fn qualify(
+pub(crate) fn qualify(
     manifest: &Manifest,
     revision: u32,
     backend: &dyn Backend,

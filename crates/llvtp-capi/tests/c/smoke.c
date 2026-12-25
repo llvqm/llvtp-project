@@ -22,6 +22,8 @@
 _Static_assert(sizeof(llvtp_str) == 2 * sizeof(void *), "llvtp_str");
 _Static_assert(sizeof(llvtp_buf) == 2 * sizeof(void *), "llvtp_buf");
 _Static_assert(sizeof(llvtp_env_options_v1) == 32, "llvtp_env_options_v1");
+_Static_assert(sizeof(llvtp_term_options_v1) == 16, "llvtp_term_options_v1");
+_Static_assert(offsetof(llvtp_term_options_v1, timeout_ms) == 8, "timeout_ms");
 _Static_assert(offsetof(llvtp_env_options_v1, max_terms) == 16, "max_terms");
 _Static_assert(offsetof(llvtp_env_options_v1, max_memory) == 24, "max_memory");
 #if UINTPTR_MAX == UINT64_MAX
@@ -81,6 +83,8 @@ static void check_arguments(void) {
     uint64_t caps = 99;
     CHECK(llvtp_backend_caps_v1(str("nanoda"), &caps) == LLVTP_OK);
     CHECK(caps == (LLVTP_CAP_REPORTS_COUNT | LLVTP_CAP_ENFORCES_AXIOMS));
+    CHECK(llvtp_backend_caps_v1(str("llvtp"), &caps) == LLVTP_OK);
+    CHECK(caps == (LLVTP_CAP_REPORTS_COUNT | LLVTP_CAP_EXPLAINS_REJECTION));
     CHECK(llvtp_backend_caps_v1(str("other"), &caps) == LLVTP_E_UNAVAILABLE && caps == 0);
     llvtp_str bad = {NULL, 3};
     CHECK(llvtp_backend_caps_v1(bad, &caps) == LLVTP_E_ARGUMENT);
@@ -198,13 +202,131 @@ static void check_files(const char *core, const char *scratch) {
     CHECK(remove(scratch) == 0);
 }
 
+/* The metadata of `core` and then `records`, as a term. */
+static llvtp_buf term(llvtp_buf core, const char *records) {
+    size_t meta = 0;
+    while (core.ptr[meta++] != '\n') CHECK(meta < core.len);
+    llvtp_buf out = {malloc(meta + strlen(records)), meta + strlen(records)};
+    CHECK(out.ptr != NULL);
+    memcpy(out.ptr, core.ptr, meta);
+    memcpy(out.ptr + meta, records, strlen(records));
+    return out;
+}
+
+static llvtp_str view(llvtp_buf buf) {
+    llvtp_str out = {buf.ptr, buf.len};
+    return out;
+}
+
+#define NAMES                                                                  \
+    "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"Nat\"}}\n"                          \
+    "{\"in\":2,\"str\":{\"pre\":1,\"str\":\"succ\"}}\n"                         \
+    "{\"in\":3,\"str\":{\"pre\":0,\"str\":\"sorryAx\"}}\n"                      \
+    "{\"in\":4,\"str\":{\"pre\":0,\"str\":\"propext\"}}\n"                      \
+    "{\"in\":5,\"str\":{\"pre\":0,\"str\":\"unknown\"}}\n"
+
+/* This needs no installed Lean. */
+static void check_terms(llvtp_buf core, llvtp_buf forged) {
+    const uint32_t lean = LLVTP_FORMAT_LEAN4_EXPORT;
+    llvtp_buf nat = term(core, NAMES "{\"const\":{\"name\":1,\"us\":[]},\"ie\":0}\n");
+    llvtp_buf four = term(core, NAMES "{\"ie\":0,\"natVal\":\"4\"}\n");
+    llvtp_buf five = term(core, NAMES "{\"ie\":0,\"natVal\":\"5\"}\n");
+    llvtp_buf next = term(core, NAMES "{\"const\":{\"name\":2,\"us\":[]},\"ie\":0}\n"
+                                      "{\"ie\":1,\"natVal\":\"4\"}\n"
+                                      "{\"app\":{\"arg\":1,\"fn\":0},\"ie\":2}\n");
+    llvtp_buf propext = term(core, NAMES "{\"const\":{\"name\":4,\"us\":[]},\"ie\":0}\n");
+    llvtp_buf unknown = term(core, NAMES "{\"const\":{\"name\":5,\"us\":[]},\"ie\":0}\n");
+    llvtp_buf sorry = term(core, NAMES "{\"const\":{\"name\":3,\"us\":[0]},\"ie\":0}\n");
+    llvtp_buf open = term(core, NAMES "{\"bvar\":0,\"ie\":0}\n");
+
+    llvtp_str backends[] = {str("llvtp")};
+    llvtp_check_options_v1 options = {
+        .struct_size = sizeof options,
+        .backends = backends,
+        .backend_count = 1,
+        .toolchain = str("missing"),
+    };
+    llvtp_env *env = load(lean, core);
+    llvtp_report *report, *refused;
+    llvtp_str message;
+    llvtp_buf type, again;
+    CHECK(llvtp_check_v1(env, &options, &report) == LLVTP_OK);
+    options.flags = LLVTP_CHECK_NO_DEFAULT_AXIOMS;
+    CHECK(llvtp_check_v1(env, &options, &refused) == LLVTP_E_REFUSED);
+
+    CHECK(llvtp_check_type_v1(env, report, NULL, lean, view(next), &type) == LLVTP_OK);
+    CHECK(llvtp_check_defeq_v1(env, report, NULL, lean, view(type), view(nat)) == LLVTP_OK);
+    CHECK(llvtp_check_defeq_v1(env, report, NULL, lean, view(next), view(five)) == LLVTP_OK);
+    CHECK(llvtp_check_defeq_v1(env, report, NULL, lean, view(next), view(four)) ==
+          LLVTP_E_REJECTED);
+    CHECK(llvtp_env_diag_get_v1(env, 0, &message) == LLVTP_OK && contains(message, "not equal"));
+    CHECK(llvtp_buf_free_v1(&type) == LLVTP_OK);
+
+    /* What an axiom proves is its type. */
+    CHECK(llvtp_check_type_v1(env, report, NULL, lean, view(propext), &type) == LLVTP_OK);
+    CHECK(llvtp_check_proof_v1(env, report, NULL, lean, view(type), view(propext)) == LLVTP_OK);
+    CHECK(llvtp_check_proof_v1(env, report, NULL, lean, view(type), view(five)) ==
+          LLVTP_E_REJECTED);
+    CHECK(llvtp_check_proof_v1(env, report, NULL, lean, view(nat), view(five)) ==
+          LLVTP_E_REJECTED);
+
+    /* Failures leave nothing to free. */
+    llvtp_status (*type_of)(llvtp_env *, const llvtp_report *, const llvtp_term_options_v1 *,
+                            uint32_t, llvtp_str, llvtp_buf *) = llvtp_check_type_v1;
+    again.ptr = core.ptr;
+    CHECK(type_of(env, refused, NULL, lean, view(nat), &again) == LLVTP_E_STATE);
+    CHECK(again.ptr == NULL && again.len == 0);
+    CHECK(type_of(env, NULL, NULL, lean, view(nat), &again) == LLVTP_E_ARGUMENT);
+    CHECK(type_of(NULL, report, NULL, lean, view(nat), &again) == LLVTP_E_ARGUMENT);
+    CHECK(type_of(env, report, NULL, lean, view(nat), NULL) == LLVTP_E_ARGUMENT);
+    CHECK(type_of(env, report, NULL, LLVTP_FORMAT_CONTAINER, view(nat), &again) ==
+          LLVTP_E_ARGUMENT);
+    CHECK(type_of(env, report, NULL, 77, view(nat), &again) == LLVTP_E_ARGUMENT);
+    CHECK(type_of(env, report, NULL, lean, view(sorry), &again) == LLVTP_E_REFUSED);
+    CHECK(llvtp_env_diag_get_v1(env, 0, &message) == LLVTP_OK && contains(message, "sorryAx"));
+    CHECK(type_of(env, report, NULL, lean, view(unknown), &again) == LLVTP_E_LINK);
+    CHECK(type_of(env, report, NULL, lean, view(open), &again) == LLVTP_E_FORMAT);
+    CHECK(type_of(env, report, NULL, lean, view(core), &again) == LLVTP_E_FORMAT);
+    CHECK(type_of(env, report, NULL, lean, str(""), &again) == LLVTP_E_FORMAT);
+
+    struct {
+        llvtp_term_options_v1 known;
+        uint64_t later;
+    } asked;
+    memset(&asked, 0, sizeof asked);
+    CHECK(type_of(env, report, &asked.known, lean, view(nat), &again) == LLVTP_E_ARGUMENT);
+    asked.known.struct_size = sizeof asked;
+    asked.known.timeout_ms = 100000;
+    CHECK(type_of(env, report, &asked.known, lean, view(nat), &again) == LLVTP_OK);
+    CHECK(llvtp_buf_free_v1(&again) == LLVTP_OK);
+    asked.later = 1;
+    CHECK(type_of(env, report, &asked.known, lean, view(nat), &again) == LLVTP_E_ARGUMENT);
+    asked.later = 0;
+    asked.known.flags = 1;
+    CHECK(type_of(env, report, &asked.known, lean, view(nat), &again) == LLVTP_E_ARGUMENT);
+
+    /* The report belongs to the declarations and not to the handle. */
+    llvtp_env *other = load(lean, forged);
+    CHECK(type_of(other, report, NULL, lean, view(nat), &again) == LLVTP_E_STATE);
+    CHECK(llvtp_env_free_v1(other) == LLVTP_OK);
+    other = load(lean, core);
+    CHECK(type_of(other, report, NULL, lean, view(nat), &again) == LLVTP_OK);
+    CHECK(llvtp_buf_free_v1(&again) == LLVTP_OK);
+
+    CHECK(llvtp_env_free_v1(other) == LLVTP_OK && llvtp_env_free_v1(env) == LLVTP_OK);
+    CHECK(llvtp_report_free_v1(report) == LLVTP_OK && llvtp_report_free_v1(refused) == LLVTP_OK);
+    CHECK(llvtp_buf_free_v1(&type) == LLVTP_OK);
+    llvtp_buf made[] = {nat, four, five, next, propext, unknown, sorry, open};
+    for (size_t at = 0; at < sizeof made / sizeof *made; at++) free(made[at].ptr);
+}
+
 static void check_proofs(llvtp_buf core, llvtp_buf forged, const char *toolchain) {
-    llvtp_str backends[] = {str("leanchecker"), str("nanoda")};
+    llvtp_str backends[] = {str("leanchecker"), str("llvtp"), str("nanoda")};
     llvtp_str required[] = {str("funext")};
     llvtp_check_options_v1 options = {
         .struct_size = sizeof options,
         .backends = backends,
-        .backend_count = 2,
+        .backend_count = 3,
         .toolchain = str(toolchain),
         .required = required,
         .required_count = 1,
@@ -220,7 +342,8 @@ static void check_proofs(llvtp_buf core, llvtp_buf forged, const char *toolchain
     CHECK(llvtp_report_module_v1(report, digest) == LLVTP_OK);
     CHECK(memcmp(digest, zero, 32) != 0);
     CHECK(llvtp_report_certificate_v1(report, &text) == LLVTP_OK);
-    CHECK(contains(text, "checker nanoda") && contains(text, " propext\n"));
+    CHECK(contains(text, "checker nanoda") && contains(text, "checker llvtp"));
+    CHECK(contains(text, " propext\n"));
     CHECK(llvtp_report_diag_count_v1(report, &count) == LLVTP_OK && count == 0);
     CHECK(llvtp_report_free_v1(report) == LLVTP_OK);
     CHECK(llvtp_check_v1(env, NULL, &report) == LLVTP_OK);
@@ -262,6 +385,7 @@ int main(int argc, char **argv) {
     check_arguments();
     check_modules(core, forged);
     check_files(argv[1], argv[4]);
+    check_terms(core, forged);
     if (strcmp(argv[3], "-") != 0) check_proofs(core, forged, argv[3]);
     free(core.ptr);
     free(forged.ptr);

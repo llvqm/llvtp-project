@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 
 mod builder;
+mod closed;
 mod containers;
 mod decl;
 mod decode;
@@ -25,6 +26,7 @@ mod module;
 mod term;
 
 pub use builder::{ModuleBuilder, is_numeral};
+pub use closed::ClosedTerm;
 pub use containers::{Containers, ReadError};
 pub use decl::{
     Constructor, Decl, ExtDecl, Head, Hints, InductiveBlock, InductiveType, QuotKind, Recursor,
