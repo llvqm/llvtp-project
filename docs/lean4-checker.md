@@ -101,7 +101,7 @@ of Lean's kernel does not find them equal.
 - Universe levels, substitution and arithmetic are compared with models that are
   [proved to be right](verification.md).
 
-The whole libraries were checked and the two random comparisons made once, by hand.
-They are not part of the tests in this repository. The checker was written by Claude,
-an AI model. Nobody has reviewed it yet, and most of it is
-[not verified](verification.md#what-is-not-modelled).
+The whole libraries were checked and the two random comparisons made once, by hand, on
+a Mac with Apple silicon. They are not part of the tests in this repository, so CI does
+not repeat them on Linux. The checker was written by Claude, an AI model. Nobody has
+reviewed it yet, and most of it is [not verified](verification.md#what-is-not-modelled).
