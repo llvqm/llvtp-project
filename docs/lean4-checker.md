@@ -110,6 +110,7 @@ of Lean's kernel does not find them equal.
   [proved to be right](verification.md).
 
 The whole libraries were checked and the comparisons of 3,200 exports and 5,400 types
-made once, by hand. They are not part of the tests in this repository. The checker was written by Claude,
-an AI model. Nobody has reviewed it yet, and most of it is
+made once, by hand, on a Mac with Apple silicon. They are not part of the tests in this
+repository, so CI does not repeat them on Linux. The checker was written by Claude, an AI
+model. Nobody has reviewed it yet, and most of it is
 [not verified](verification.md#what-is-not-modelled).

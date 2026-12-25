@@ -13,7 +13,8 @@ Mac, and all of [Mathlib](docs/lean4-profile.md#size) in 3 minutes. Models of so
 its parts are [proved to be right](docs/verification.md).
 
 The container format, the theory revisions and the C interface are frozen as
-**ABI 1.0**. It is tested with Lean 4.35.0, 4.36.0 and 4.37.0.
+**ABI 1.0**. It is tested with Lean 4.35.0, 4.36.0 and 4.37.0 on Linux (x86-64) and
+macOS (arm64).
 
 ```
 Lean 4 export ──> llvtp4lean ──> LLVTP IR ──> .llvtp container
@@ -90,6 +91,10 @@ LLVTP_REQUIRE_TOOLCHAINS=1 cargo test --workspace
 
 Without the variable, tests that need a missing Lean toolchain are skipped with
 a message.
+
+[CI](.github/workflows/ci.yml) runs them with all three toolchains on Linux (x86-64) and
+macOS (arm64) for every pull request to `main`. It also checks that both systems make the
+same exports, modules and certificates, byte for byte.
 
 ## License
 

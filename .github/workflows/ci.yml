@@ -1,0 +1,156 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  # Also fills the cache of toolchains that pull requests read.
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    name: Format and Clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the minimum Rust version
+        run: |
+          version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          rustup toolchain install "$version" --no-self-update --profile minimal \
+              --component clippy --component rustfmt
+          echo "RUSTUP_TOOLCHAIN=$version" >>"$GITHUB_ENV"
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  test:
+    name: Test on ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux (x86-64)
+            os: ubuntu-24.04
+            elan: x86_64-unknown-linux-gnu
+            elan-sha256: 797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4
+          - name: macOS (arm64)
+            os: macos-15
+            elan: aarch64-apple-darwin
+            elan-sha256: 168e74a381e01c4d6d322f04dc72ab08fec416cbfb3aaa7805f209231f61acf6
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      ELAN_VERSION: v4.5.0
+      LEAN_VERSIONS: 4.35.0 4.36.0 4.37.0
+      # Without this, tests that need Lean pass without doing anything.
+      LLVTP_REQUIRE_TOOLCHAINS: 1
+    outputs:
+      Linux: ${{ steps.results.outputs.Linux }}
+      macOS: ${{ steps.results.outputs.macOS }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the minimum Rust version
+        run: |
+          version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          rustup toolchain install "$version" --no-self-update --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$version" >>"$GITHUB_ENV"
+
+      # Three toolchains have about 9 GB, and the download takes minutes.
+      - name: Look for Lean in the cache
+        id: lean
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.elan
+          key: lean-${{ runner.os }}-${{ runner.arch }}-${{ env.LEAN_VERSIONS }}
+      - name: Install Lean with elan
+        if: steps.lean.outputs.cache-hit != 'true'
+        run: |
+          mkdir "$RUNNER_TEMP/elan"
+          cd "$RUNNER_TEMP/elan"
+          curl -fsSL --retry 3 -o elan.tar.gz \
+              "https://github.com/leanprover/elan/releases/download/$ELAN_VERSION/elan-${{ matrix.elan }}.tar.gz"
+          echo "${{ matrix.elan-sha256 }}  elan.tar.gz" | shasum -a 256 -c -
+          tar -xzf elan.tar.gz
+          ./elan-init -y --no-modify-path --default-toolchain none
+          for version in $LEAN_VERSIONS; do
+              ~/.elan/bin/elan toolchain install "leanprover/lean4:v$version"
+          done
+      # Before the tests, so that a failure does not lose the download.
+      - name: Save Lean to the cache
+        if: steps.lean.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.elan
+          key: ${{ steps.lean.outputs.cache-primary-key }}
+      # Starting each program once also keeps the slow first start on macOS out of
+      # the tests, which allow a program 20 seconds to say its version.
+      - name: Show the Lean toolchains
+        run: |
+          for version in $LEAN_VERSIONS; do
+              bin="$HOME/.elan/toolchains/leanprover--lean4---v$version/bin"
+              "$bin/lean" --version
+              "$bin/nanoda_bin" --help | sed -n 1p
+              ls -l "$bin/leanchecker" "$bin/leanexport"
+          done
+          df -h .
+
+      - name: Test, with Lean
+        run: |
+          cargo test --workspace --locked -- --show-output 2>&1 | tee "$RUNNER_TEMP/tests.log"
+          if grep SKIPPED "$RUNNER_TEMP/tests.log"; then
+              echo "::error::a test was skipped although Lean is installed"
+              exit 1
+          fi
+
+      # Lean's exporter has to write the same bytes on every system, and the pins
+      # that are computed from its exports have to be the recorded ones.
+      - name: Compare exports and pins with the record
+        run: |
+          scripts/gen_fixtures.sh
+          git diff --exit-code --stat -- tests
+          scripts/gen_pins.sh >"$RUNNER_TEMP/pins.toml"
+          diff <(sed -n '/^\[\[pin\]\]/,$p' crates/llvtp-theory/theories/lean4.toml) \
+              <(sed 1d "$RUNNER_TEMP/pins.toml")
+
+      - name: Make containers and certificates
+        id: results
+        run: |
+          scripts/results.sh | tee "$RUNNER_TEMP/results.txt"
+          {
+              echo "$RUNNER_OS<<END"
+              cat "$RUNNER_TEMP/results.txt"
+              echo END
+          } >>"$GITHUB_OUTPUT"
+
+  same-results:
+    name: Same results on both systems
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Compare containers and certificates
+        env:
+          LINUX: ${{ needs.test.outputs.Linux }}
+          MACOS: ${{ needs.test.outputs.macOS }}
+        run: |
+          test -n "$LINUX"
+          echo "$LINUX"
+          diff <(echo "$LINUX") <(echo "$MACOS")

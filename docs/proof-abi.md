@@ -222,7 +222,9 @@ Within a major version:
 
 [tests/abi/1.0](../tests/abi/1.0) has files that were written when 1.0 was frozen,
 among them parts of `Init` from Lean 4.35.0, 4.36.0 and 4.37.0. Tests read them, compare
-their digests, write them again, and validate the certificates next to them.
+their digests, write them again, and validate the certificates next to them. The bytes do
+not depend on the system: CI runs `scripts/results.sh` on Linux (x86-64) and macOS (arm64)
+and compares what it prints.
 
 Drafts 0.1 and 0.2 of the container, which were never released, are not readable any
 more. Import the export again. The digests of declarations are still the same. The
