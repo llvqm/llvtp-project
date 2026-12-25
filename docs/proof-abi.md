@@ -224,6 +224,7 @@ Within a major version:
 among them parts of `Init` from Lean 4.35.0, 4.36.0 and 4.37.0. Tests read them, compare
 their digests, write them again, and validate the certificates next to them.
 
-Drafts 0.1 and 0.2 are not readable any more. Import the export again. The digests
-of declarations are still the same. The module digest is, too, except for Lean
-4.36.0, whose theory revision was 2 in drafts and is now 1.
+Drafts 0.1 and 0.2 of the container, which were never released, are not readable any
+more. Import the export again. The digests of declarations are still the same. The
+module digest is, too, except for Lean 4.36.0, whose theory revision was 2 in drafts and
+is now 1.

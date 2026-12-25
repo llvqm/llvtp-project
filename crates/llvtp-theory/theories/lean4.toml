@@ -79,13 +79,7 @@ gaps = []
 # revision. Its version is that of LLVTP.
 [[checker]]
 id = "llvtp"
-version = "0.4.0"
-revisions = [1, 3]
-gaps = []
-
-[[checker]]
-id = "llvtp"
-version = "0.5.0"
+version = "0.1.0"
 revisions = [1, 3]
 gaps = []
 

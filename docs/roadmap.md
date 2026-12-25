@@ -1,13 +1,27 @@
 # Roadmap
 
+## 0.1.0
+
+The first release was developed in five stages. Commit messages call them v0.1 to v0.5,
+and programs built from those commits report the versions 0.1.0 to 0.5.0, but none of
+them was released. The release is what the tag `v0.1.0` names.
+
+| Stage | Goal |
+|---|---|
+| 1 | Specification of the three ABIs, IR and container, Lean 4 adapter, checking with existing kernels, draft C interface |
+| 2 | `Std` and `Lean` as well as `Init`; modules that import other modules; streaming and a memory limit |
+| 3 | Audit of kernel changes between Lean releases, compatibility tests between them |
+| 4 | A type checker for the Lean 4 profile in Rust; questions about single terms; ABI 1.0 |
+| 5 | Mathlib; first proofs about the checker |
+
+Certificates of the checker `llvtp` from before the release are not valid any more,
+because the manifest only lists released versions. Check the module again.
+
+## Later
+
 | Version | Goal |
 |---|---|
-| 0.1 | Specification of the three ABIs, IR and container, Lean 4 adapter, checking with existing kernels, draft C interface |
-| 0.2 | `Std` and `Lean` as well as `Init`; modules that import other modules; streaming and a memory limit |
-| 0.3 | Audit of kernel changes between Lean releases, compatibility tests between them |
-| 0.4 | A type checker for the Lean 4 profile in Rust; questions about single terms; ABI 1.0 |
-| **0.5** | Mathlib; first proofs about the checker |
-| 0.6 | QDTS, with a logical framework as a second profile |
+| next | QDTS, with a logical framework as a second profile |
 | 1.0 | Long-term compatibility |
 
 The [formal verification](verification.md) covers universe levels, substitution and big

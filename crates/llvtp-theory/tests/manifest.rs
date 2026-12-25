@@ -61,8 +61,7 @@ fn releases_keep_their_revisions() {
     }
     assert!(manifest.revision(2).is_none(), "2 was used in drafts for something else");
     for (id, version, revisions, gaps) in [
-        ("llvtp", "0.4.0", &[1, 3][..], 0),
-        ("llvtp", "0.5.0", &[1, 3], 0),
+        ("llvtp", "0.1.0", &[1, 3][..], 0),
         ("nanoda", "0.4.17", &[1], 1),
         ("nanoda", "0.4.19", &[1], 1),
         ("nanoda", "0.4.31", &[1], 0),

@@ -10,8 +10,8 @@ What has to stay stable is split into three contracts with separate versions.
 | [Theory ABI](theory-abi.md) | which rules a proof is checked under | theory name and revision, such as `lean4` 3 |
 | [Kernel ABI](kernel-abi.md) | how programs call LLVTP | C ABI 1.0 |
 
-All three are frozen since LLVTP 0.4. The program and the Rust crates are not: their
-options and interfaces can still change.
+All three are frozen since LLVTP 0.1.0, the first release. The program and the Rust
+crates are not: their options and interfaces can still change.
 
 They are separate because they fail separately. If a kernel turns out to be
 unsound, its proofs must stop being believed while the files stay readable. If

@@ -1,6 +1,6 @@
 # ABI 1.0
 
-What existed when ABI 1.0 was frozen, with LLVTP 0.4.0. **Never change these files.**
+What existed when ABI 1.0 was frozen, with LLVTP 0.1.0. **Never change these files.**
 Tests make sure that every later 1.x version still works with them.
 
 | File | Content |
@@ -15,9 +15,10 @@ Tests make sure that every later 1.x version still works with them.
 
 The versions are Lean 4.35.0, 4.36.0 and 4.37.0.
 
-There was an earlier record, made with LLVTP 0.3 and Lean 4.37.1. That version was
-never released. The record was replaced once, before the first release, so that ABI
-1.0 has the questions about single terms from the start. The container
-format and all digests are the same in both.
+Before the first release the record was changed twice. It was replaced, so that ABI 1.0
+has the questions about single terms from the start and uses Lean 4.37.0 in place of
+4.37.1. Then the certificates got the version number of that release, 0.1.0, for the
+checker `llvtp`, which was called 0.4.0 during development. The container format and
+all digests are the same in all of them.
 
 A new minor version gets a directory of its own.

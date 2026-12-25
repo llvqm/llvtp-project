@@ -2,7 +2,7 @@ llvtp-certificate 1
 module sha256:32c9ba9566af22f354f34c175a8fa5c70d3b1c07b48fda9f8cbc3f5721a40895
 theory lean4 1
 checker leanchecker 4.35.0+eb6cafb7290e 1
-checker llvtp 0.4.0 1
+checker llvtp 0.1.0 1
 checker nanoda 0.4.19 1
 axiom sha256:b06bf0538a50c53459a3613d0afa03742da4f135ff0ae4b596ba5ba7b3451d67 Quot.sound
 axiom sha256:5843de38693e5b5db401001f20d8cb69846e4ee6ad0839f44a1ecaa6ae3238ce propext

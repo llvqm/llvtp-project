@@ -12,8 +12,8 @@ checks Lean's `Init`, `Std` and `Lean` libraries together in 10 seconds on a 10-
 Mac, and all of [Mathlib](docs/lean4-profile.md#size) in 3 minutes. Models of some of
 its parts are [proved to be right](docs/verification.md).
 
-Since version 0.4 the container format, the theory revisions and the C interface are
-frozen as **ABI 1.0**. It is tested with Lean 4.35.0, 4.36.0 and 4.37.0.
+The container format, the theory revisions and the C interface are frozen as
+**ABI 1.0**. It is tested with Lean 4.35.0, 4.36.0 and 4.37.0.
 
 ```
 Lean 4 export ──> llvtp4lean ──> LLVTP IR ──> .llvtp container

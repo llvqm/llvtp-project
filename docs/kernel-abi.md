@@ -44,9 +44,8 @@ current library, once for each of Lean 4.35.0, 4.36.0 and 4.37.0.
 The file name of the shared library does not contain the version. Packages should add
 the major version, for example as `libllvtp.so.1`.
 
-ABI 1.0 was first written down with LLVTP 0.3, which was never released, and frozen
-again with 0.4. The second time added the questions about terms and the checker
-`llvtp`. Everything else is as it was.
+ABI 1.0 is frozen since LLVTP 0.1.0, the first release. Earlier commits have an ABI 1.0
+without the questions about terms and the checker `llvtp`. It was never released.
 
 ## Questions about terms
 

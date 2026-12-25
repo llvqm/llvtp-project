@@ -134,7 +134,7 @@ llvtp-certificate 1
 module sha256:…
 theory lean4 3
 checker leanchecker 4.37.0+8ace68f13a4e 3
-checker llvtp 0.4.0 3
+checker llvtp 0.1.0 3
 checker nanoda 0.4.31 1
 axiom sha256:… propext
 unused-axiom sha256:… sorryAx
