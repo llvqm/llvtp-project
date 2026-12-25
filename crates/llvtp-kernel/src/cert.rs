@@ -1,8 +1,10 @@
 use std::fmt;
 use std::str::FromStr;
 
-use llvtp_ir::{Digest, Module, ModuleDigests};
-use llvtp_theory::{AuditOptions, AuditReport, Manifest, PermittedAxiom, Violation, audit};
+use llvtp_ir::{Digest, Library, Meta};
+use llvtp_theory::{AuditOptions, AuditReport, Auditor, Manifest, PermittedAxiom, Violation};
+
+use crate::source::{LoadError, Loaded, Modules};
 
 /// A checker, and the theory revision it implements.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,13 +14,14 @@ pub struct CertifiedChecker {
     pub revision: u32,
 }
 
-/// A record that a module was accepted.
+/// A record that some declarations were accepted.
 ///
 /// A certificate is a claim by whoever wrote it. It is not signed and contains
 /// no proof, so it can save work only where its origin is trusted. Its text has
 /// no date or host, so equal checks give equal certificates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Certificate {
+    /// Digest of all declarations, however they are divided into modules.
     pub module: Digest,
     pub theory: String,
     pub revision: u32,
@@ -77,35 +80,58 @@ const HEADER: &str = "llvtp-certificate 1";
 
 impl Certificate {
     pub(crate) fn new(
-        module: &Module,
-        digests: &ModuleDigests,
+        module: Digest,
+        meta: &Meta,
         checkers: &[CertifiedChecker],
         audit: &AuditReport,
     ) -> Self {
         let (axioms, unused_axioms) = split_axioms(audit);
         Self {
-            module: digests.module(),
-            theory: module.meta().theory.clone(),
-            revision: module.meta().theory_revision,
+            module,
+            theory: meta.theory.clone(),
+            revision: meta.theory_revision,
             checkers: checkers.to_vec(),
             axioms,
             unused_axioms,
         }
     }
 
-    /// Checks that the certificate is about this module and still counts:
+    /// Checks that the certificate is about these modules and still counts:
     /// digests, theory and axioms match, and no checker has been revoked. The
-    /// proofs themselves are not checked again.
+    /// proofs themselves are not checked again. The outer error says that the
+    /// modules could not be read.
     pub fn validate(
         &self,
         manifest: &Manifest,
-        module: &Module,
-        digests: &ModuleDigests,
+        modules: &mut dyn Modules,
+    ) -> Result<Result<(), CertError>, LoadError> {
+        let permit = |(name, digest): &(String, Digest)| PermittedAxiom {
+            name: name.clone(),
+            digest: Some(*digest),
+        };
+        let axioms = Some(self.axioms.iter().map(permit).collect());
+        let options = AuditOptions { axioms, required: Vec::new() };
+        let mut auditor = Auditor::new(manifest, &options);
+        let mut library = Library::new();
+        let mut meta = None;
+        while let Some(Loaded { module, digests, first }) = modules.next_module(&mut library)? {
+            auditor.module(&module, &digests, &library, first);
+            meta.get_or_insert_with(|| module.meta().clone());
+        }
+        let meta = meta.ok_or(LoadError::Nothing)?;
+        Ok(self.judge(manifest, library.digest(0), &meta, auditor))
+    }
+
+    fn judge(
+        &self,
+        manifest: &Manifest,
+        module: Digest,
+        meta: &Meta,
+        auditor: Auditor<'_>,
     ) -> Result<(), CertError> {
-        if self.module != digests.module() {
+        if self.module != module {
             return Err(CertError::Mismatch { what: "module" });
         }
-        let meta = module.meta();
         if self.theory != meta.theory || self.revision != meta.theory_revision {
             return Err(CertError::Mismatch { what: "theory" });
         }
@@ -118,13 +144,7 @@ impl Certificate {
                 return Err(CertError::Revoked { id, version, reason: revoked.reason.clone() });
             }
         }
-        let permit = |(name, digest): &(String, Digest)| PermittedAxiom {
-            name: name.clone(),
-            digest: Some(*digest),
-        };
-        let axioms = Some(self.axioms.iter().map(permit).collect());
-        let options = AuditOptions { axioms, required: Vec::new() };
-        let report = audit(manifest, module, digests, &options).map_err(CertError::Audit)?;
+        let report = auditor.finish().map_err(CertError::Audit)?;
         if split_axioms(&report) != (self.axioms.clone(), self.unused_axioms.clone()) {
             return Err(CertError::Mismatch { what: "set of axioms" });
         }

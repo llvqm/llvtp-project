@@ -1,6 +1,6 @@
 /* Uses the ABI the way a client would. Prints nothing if all is well.
  *
- * Usage: smoke CORE_EXPORT FORGED_EXPORT TOOLCHAIN
+ * Usage: smoke CORE_EXPORT FORGED_EXPORT TOOLCHAIN SCRATCH_FILE
  * TOOLCHAIN may be "-" to leave out what needs an installed Lean. */
 #include <llvtp.h>
 
@@ -19,8 +19,9 @@
 /* The layout is part of the ABI. */
 _Static_assert(sizeof(llvtp_str) == 2 * sizeof(void *), "llvtp_str");
 _Static_assert(sizeof(llvtp_buf) == 2 * sizeof(void *), "llvtp_buf");
-_Static_assert(sizeof(llvtp_env_options_v1) == 24, "llvtp_env_options_v1");
+_Static_assert(sizeof(llvtp_env_options_v1) == 32, "llvtp_env_options_v1");
 _Static_assert(offsetof(llvtp_env_options_v1, max_terms) == 16, "max_terms");
+_Static_assert(offsetof(llvtp_env_options_v1, max_memory) == 24, "max_memory");
 #if UINTPTR_MAX == UINT64_MAX
 _Static_assert(sizeof(llvtp_axiom_v1) == 32, "llvtp_axiom_v1");
 _Static_assert(sizeof(llvtp_check_options_v1) == 80, "llvtp_check_options_v1");
@@ -97,6 +98,12 @@ static void check_arguments(void) {
     CHECK(llvtp_env_free_v1(env) == LLVTP_OK);
     options.later = 1;
     CHECK(llvtp_env_create_v1(&options.known, &env) == LLVTP_E_ARGUMENT);
+    /* The struct of ABI 0.1 ended before max_memory. */
+    options.known.struct_size = 24;
+    CHECK(llvtp_env_create_v1(&options.known, &env) == LLVTP_OK);
+    CHECK(llvtp_env_free_v1(env) == LLVTP_OK);
+    options.known.struct_size = 23;
+    CHECK(llvtp_env_create_v1(&options.known, &env) == LLVTP_E_ARGUMENT);
 
     llvtp_report *report = (llvtp_report *)&options;
     CHECK(llvtp_check_v1(NULL, NULL, &report) == LLVTP_E_ARGUMENT && report == NULL);
@@ -113,7 +120,7 @@ static void check_arguments(void) {
     CHECK(llvtp_buf_free_v1(&buf) == LLVTP_OK);
 }
 
-static void check_modules(llvtp_buf core) {
+static void check_modules(llvtp_buf core, llvtp_buf forged) {
     llvtp_env_options_v1 options = {.struct_size = sizeof options, .max_terms = 10};
     llvtp_env *env;
     CHECK(llvtp_env_create_v1(&options, &env) == LLVTP_OK);
@@ -130,15 +137,26 @@ static void check_modules(llvtp_buf core) {
     CHECK(llvtp_env_import_v1(env, LLVTP_FORMAT_CONTAINER, core.ptr, core.len) ==
           LLVTP_E_FORMAT);
     CHECK(llvtp_env_free_v1(env) == LLVTP_OK);
+    options.max_terms = 0;
+    options.max_memory = 10000;
+    CHECK(llvtp_env_create_v1(&options, &env) == LLVTP_OK);
+    CHECK(llvtp_env_import_v1(env, LLVTP_FORMAT_LEAN4_EXPORT, core.ptr, core.len) ==
+          LLVTP_E_LIMIT);
+    CHECK(llvtp_env_free_v1(env) == LLVTP_OK);
 
     env = load(LLVTP_FORMAT_LEAN4_EXPORT, core);
-    CHECK(llvtp_env_import_v1(env, LLVTP_FORMAT_LEAN4_EXPORT, core.ptr, core.len) ==
-          LLVTP_E_STATE);
     CHECK(llvtp_export_v1(env, LLVTP_FORMAT_CONTAINER, &buf) == LLVTP_OK);
     CHECK(llvtp_env_free_v1(env) == LLVTP_OK);
 
     env = load(LLVTP_FORMAT_CONTAINER, buf);
     llvtp_buf again, text;
+    /* What does not fit leaves the environment as it was. */
+    CHECK(llvtp_env_import_v1(env, LLVTP_FORMAT_CONTAINER, buf.ptr, buf.len) == LLVTP_E_LINK);
+    CHECK(llvtp_env_import_v1(env, LLVTP_FORMAT_LEAN4_EXPORT, forged.ptr, forged.len) ==
+          LLVTP_E_LINK);
+    CHECK(llvtp_env_diag_get_v1(env, 0, &message) == LLVTP_OK && contains(message, "Nat.add"));
+    /* An export of what is there adds nothing. */
+    CHECK(llvtp_env_import_v1(env, LLVTP_FORMAT_LEAN4_EXPORT, core.ptr, core.len) == LLVTP_OK);
     CHECK(llvtp_export_v1(env, LLVTP_FORMAT_CONTAINER, &again) == LLVTP_OK);
     CHECK(again.len == buf.len && memcmp(again.ptr, buf.ptr, buf.len) == 0);
     CHECK(llvtp_export_v1(env, LLVTP_FORMAT_LEAN4_EXPORT, &text) == LLVTP_OK);
@@ -154,6 +172,32 @@ static void check_modules(llvtp_buf core) {
     CHECK(llvtp_buf_free_v1(&buf) == LLVTP_OK && buf.ptr == NULL);
     CHECK(llvtp_buf_free_v1(&again) == LLVTP_OK);
     CHECK(llvtp_buf_free_v1(&text) == LLVTP_OK);
+}
+
+static void check_files(const char *core, const char *scratch) {
+    llvtp_env *env;
+    llvtp_buf left, right;
+    CHECK(llvtp_env_create_v1(NULL, &env) == LLVTP_OK);
+    CHECK(llvtp_env_import_file_v1(env, LLVTP_FORMAT_LEAN4_EXPORT, str("missing")) == LLVTP_E_IO);
+    llvtp_str message, bad = {NULL, 1};
+    CHECK(llvtp_env_diag_get_v1(env, 0, &message) == LLVTP_OK && contains(message, "missing"));
+    CHECK(llvtp_env_import_file_v1(env, LLVTP_FORMAT_CONTAINER, bad) == LLVTP_E_ARGUMENT);
+    CHECK(llvtp_env_import_file_v1(env, 77, str(core)) == LLVTP_E_ARGUMENT);
+    CHECK(llvtp_export_file_v1(env, LLVTP_FORMAT_CONTAINER, str(scratch)) == LLVTP_E_STATE);
+    CHECK(fopen(scratch, "rb") == NULL);
+
+    CHECK(llvtp_env_import_file_v1(env, LLVTP_FORMAT_LEAN4_EXPORT, str(core)) == LLVTP_OK);
+    CHECK(llvtp_export_file_v1(env, LLVTP_FORMAT_CONTAINER, str(scratch)) == LLVTP_OK);
+    CHECK(llvtp_export_v1(env, LLVTP_FORMAT_CONTAINER, &left) == LLVTP_OK);
+    CHECK(llvtp_env_free_v1(env) == LLVTP_OK);
+    CHECK(llvtp_env_create_v1(NULL, &env) == LLVTP_OK);
+    CHECK(llvtp_env_import_file_v1(env, LLVTP_FORMAT_CONTAINER, str(scratch)) == LLVTP_OK);
+    CHECK(llvtp_export_v1(env, LLVTP_FORMAT_CONTAINER, &right) == LLVTP_OK);
+    CHECK(left.len == right.len && memcmp(left.ptr, right.ptr, left.len) == 0);
+    CHECK(llvtp_env_free_v1(env) == LLVTP_OK);
+    CHECK(llvtp_env_free_v1(NULL) == LLVTP_OK);
+    CHECK(llvtp_buf_free_v1(&left) == LLVTP_OK && llvtp_buf_free_v1(&right) == LLVTP_OK);
+    CHECK(remove(scratch) == 0);
 }
 
 static void check_proofs(llvtp_buf core, llvtp_buf forged, const char *toolchain) {
@@ -215,10 +259,11 @@ static void check_proofs(llvtp_buf core, llvtp_buf forged, const char *toolchain
 }
 
 int main(int argc, char **argv) {
-    CHECK(argc == 4);
+    CHECK(argc == 5);
     llvtp_buf core = read_file(argv[1]), forged = read_file(argv[2]);
     check_arguments();
-    check_modules(core);
+    check_modules(core, forged);
+    check_files(argv[1], argv[4]);
     if (strcmp(argv[3], "-") != 0) check_proofs(core, forged, argv[3]);
     free(core.ptr);
     free(forged.ptr);

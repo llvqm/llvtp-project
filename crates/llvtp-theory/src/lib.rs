@@ -10,5 +10,5 @@ mod audit;
 mod manifest;
 mod syntax;
 
-pub use audit::{AuditOptions, AuditReport, AxiomUse, PermittedAxiom, Violation, audit};
+pub use audit::{AuditOptions, AuditReport, Auditor, AxiomUse, PermittedAxiom, Violation};
 pub use manifest::{Checker, Manifest, ManifestError, Pin, Revision, Revocation, Role};

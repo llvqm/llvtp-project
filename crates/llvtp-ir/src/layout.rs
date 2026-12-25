@@ -1,9 +1,10 @@
 //! The one definition of field order, shared by the container encoder and the
 //! content digests. A container writes references as table indices, a digest
-//! writes them as the digests of what they refer to.
+//! writes them as the digests of what they refer to. Imports are not part of
+//! any digest, because closure digests already cover them.
 
 use crate::decl::{Decl, Head, Hints};
-use crate::module::Tables;
+use crate::module::{Import, Tables};
 use crate::term::{Expr, ExprId, Level, LevelId, Name, NameId, StrId};
 
 pub(crate) mod tag {
@@ -180,6 +181,14 @@ pub(crate) fn expr<S: Sink>(sink: &mut S, tables: &Tables, expr: Expr) {
             blob(sink, &node.payload);
         }
     }
+}
+
+pub(crate) fn import<S: Sink>(sink: &mut S, import: &Import) {
+    let key = &import.key;
+    for digest in [key.name, key.closure, key.semantic_closure] {
+        sink.bytes(&digest.0);
+    }
+    names(sink, &import.constants);
 }
 
 fn head<S: Sink>(sink: &mut S, head: &Head) {

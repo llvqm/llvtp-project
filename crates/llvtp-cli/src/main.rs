@@ -9,20 +9,33 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 Usage: llvtp COMMAND
 
-  import EXPORT -o FILE              Convert a Lean export (or `-`) to a container
-  export FILE [-o EXPORT]            Convert a container back to a Lean export
-  check FILE [OPTIONS]               Check all proofs of a module
-  certificate FILE CERTIFICATE       Check that a certificate still applies
-  info FILE [--decl NAME]...         Show a module or some of its declarations
-  diff OLD NEW                       Compare the declarations of two modules
+  import EXPORT -o FILE [OPTIONS]    Convert a Lean export (or `-`) to modules
+  export FILE... [-o EXPORT]         Convert modules back to one Lean export
+  check FILE... [OPTIONS]            Check all proofs
+  certificate FILE... CERTIFICATE    Check that a certificate still applies
+  info FILE... [--decl NAME]...      Describe modules or some declarations
+  diff OLD NEW                       Compare the declarations of two files
 
-FILE, OLD and NEW may be containers or Lean exports.
+A FILE holds modules or is a Lean export. Several files are read as one
+library, in the order given, so what a module imports must come before it.
+`info` and `diff` also work if imports are missing.
+
+Options of all commands:
+  --max-memory SIZE                  Memory for tables, such as 512M or 2G
+                                     (default 1G); checkers are not included
+
+Options of `import`:
+  --base FILE                        Leave out what this file has and refer to
+                                     it; may be repeated
+  --module-terms N                   Start a new module after N terms
+                                     (default 262144)
 
 Options of `check`:
   --backend leanchecker|nanoda       Checker to use; may be repeated
   --cross-check                      Use all checkers and require agreement
   --toolchain VERSION|DIR            Lean toolchain that provides the checkers;
-                                     by default the one that produced the module
+                                     by default the one that produced the first
+                                     module
   --require NAME                     Fail unless this constant is present
   --axiom NAME[=DIGEST]              Permit another axiom
   --no-default-axioms                Permit only axioms given with --axiom

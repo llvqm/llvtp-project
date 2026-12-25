@@ -46,6 +46,14 @@ id!(
     /** A declaration, in module order. */
     DeclId
 );
+id!(
+    /** A declaration of another module that this module uses. */
+    ImportId
+);
+id!(
+    /** A declaration in a [`crate::Library`], counted over all its modules. */
+    LinkedId
+);
 
 impl NameId {
     pub const ANONYMOUS: Self = Self(0);

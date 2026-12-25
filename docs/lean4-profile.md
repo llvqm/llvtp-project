@@ -13,8 +13,60 @@ unknown records and keys, identifiers out of sequence, references to something
 not yet defined, input that does not end with a line break, and Lean versions
 without a revision.
 
-The writer produces the same records with the tables first and the declarations
-last. Reading its output gives an equal module.
+The writer produces the same records with each module's tables before its
+declarations. Entries that several modules share are written once, because
+`nanoda` stops at the second copy of a name, level or term. Reading the output
+gives equal modules.
+
+### Division into modules
+
+An export is read as a stream. A module ends with the declaration at which it has
+`--module-terms` different terms (262,144 by default) and imports what it needs
+from earlier ones. The division depends on nothing else, in particular not on the
+memory limit, so equal input gives equal files.
+
+Terms that several modules use are stored in each of them. Smaller modules need
+less memory and more space: all of `Lean` takes 234 MB in modules of 262,144
+terms, 277 MB with 65,536 and 139 MB as a single one.
+
+### Libraries that build on each other
+
+`leanexport` always writes everything a module depends on, so the export of `Std`
+repeats what it uses of `Init`. With `--base`, this is compared and left out:
+
+```bash
+llvtp import Init.ndjson -o Init.llvtp
+```
+
+```bash
+llvtp import Std.ndjson --base Init.llvtp -o Std.llvtp
+```
+
+```bash
+llvtp check Init.llvtp Std.llvtp
+```
+
+### What varies between exports
+
+The same Lean release does not write the same declaration the same way in every
+export. Two things depend on what else is exported:
+
+- **Binder names.** The exporter treats terms that differ only in binder names as
+  equal and writes the first one it meets for all of them. `OfNat` has a recursor
+  rule with a variable `val` in the export of `Init` and `ofNat` in that of `Std`.
+- **Proofs of generated lemmas.** Lean proves lemmas such as `Nat.repeat.eq_def`
+  in each module that needs them. If it loads several, it keeps one. In 4.35.0,
+  four theorems of `Init` have another proof in the export of `Std`.
+
+A repeated declaration therefore has to agree with the base in what others can
+rely on: the statement of a theorem, everything but binder names, binder info,
+hints and `all` lists otherwise. Lean itself applies the same rule to theorems
+when it imports modules. The base's version is the one that is stored and checked.
+Anything else is an error.
+
+It also means that exact and closure digests from different exports can differ
+where nothing of substance does. Semantic digests are not affected by names, but
+are by proofs.
 
 ### Behaviour of `leanexport`
 
@@ -32,9 +84,9 @@ Found with the versions above:
 Both run as separate processes with a time limit and an environment that contains
 only their own toolchain.
 
-They read the module from one temporary file that LLVTP writes from the IR and
-deletes after the check. It is as large as the export, so checking `Init` needs
-about 370 MB of temporary disk space. They get no standard input.
+They read all modules as one export, from a temporary file that LLVTP writes from
+the IR and deletes after the check. It is as large as Lean's own export, 744 MB for `Init`,
+`Std` and `Lean` together. They get no standard input.
 
 **leanchecker** is Lean's own kernel. It accepts any axiom and any redefinition
 of built-in constants. It also accepts an export without declarations. It prints
@@ -46,23 +98,49 @@ has the same gap for built-in constants. It reports how many constants it checke
 which must equal the number in the module. It panics on incorrect declarations, so
 a bug in nanoda looks like a rejection.
 
+nanoda 0.4.19, which comes with Lean 4.35.0, does not finish with
+`Std.Time.Week.Offset.ofMilliseconds`, even in Lean's own export of only that
+constant. `--cross-check` of `Std` or `Lean` for 4.35.0 is therefore inconclusive.
+Version 0.4.31 accepts it at once. It can be used in a second run, but it belongs to
+revision 3, which the certificate then says:
+
+```bash
+llvtp check Init.llvtp Std.llvtp Lean.llvtp --backend nanoda --toolchain 4.37.1 --allow-other-revision
+```
+
 The files `tests/fixtures/forged-*.ndjson` demonstrate the gaps. Both checkers
 accept them, and the [audit](theory-abi.md#audit) refuses them.
 
 ## Size
 
-The whole `Init` library of Lean 4.37.1 has 61,002 declarations and 6.5 million
-terms. On a 10-core Apple Silicon Mac:
+The libraries of Lean 4.35.0 on a 10-core Apple Silicon Mac with the default
+settings. Each builds on the ones before it, and the last column is the peak
+resident size.
 
-| | |
-|---|---|
-| export | 369 MB |
-| container | 70 MB |
-| import | 2.0 s, 1.1 GB of memory |
-| load and compute digests | 1.3 s, 1.0 GB of memory |
-| check with both checkers | 35 to 45 s |
+| | Export | New declarations | Container | Import | Memory |
+|---|---|---|---|---|---|
+| `Init` | 346 MB | 57,919 | 97 MB | 5 s | 650 MB |
+| `Std` | 562 MB | 42,607 | 66 MB | 7 s | 720 MB |
+| `Lean` | 742 MB | 63,495 | 46 MB | 9 s | 730 MB |
 
-The checkers run at the same time. `leanchecker` uses one thread and takes most of
-the time: 38 s when started by hand, against 15 s for `nanoda` with 4 threads.
+Checking all 171,710 constants takes 96 s with `leanchecker` 4.35.0 and 28 s with
+`nanoda` 0.4.31 with 5 threads.
 
-Modules are held in memory, which will not do for Mathlib.
+## Memory
+
+`--max-memory` (1 GiB by default) limits what LLVTP keeps in memory, as estimated
+from the number of entries. Reaching it is an error; nothing is ever left out.
+Terms of the export that are not needed at the moment go to a temporary file. What
+stays in memory is one module, the names of the export, and about 200 bytes for
+each constant.
+
+It does not cover
+
+- **the checkers.** They hold everything at once and need more than LLVTP.
+- **memory that is free but not returned to the system.** This matters on macOS,
+  whose allocator keeps large blocks. All of `Lean` can be imported with
+  `--max-memory 256M`, but the process then grows to 680 MB. With
+  `--module-terms 65536` as well, blocks are smaller and it stays at 170 MB.
+
+Temporary files are in directories named `llvtp-*` in the system's temporary
+directory. They are deleted at the end, but not if LLVTP is killed.

@@ -4,12 +4,14 @@ use std::sync::Arc;
 use crate::decl::{
     Constructor, Decl, ExtDecl, Head, InductiveBlock, InductiveType, Recursor, RecursorRule,
 };
+use crate::digest::Digest;
 use crate::error::IrError;
 use crate::layout::len32;
-use crate::limits::{Limits, within};
-use crate::module::{Meta, Module, Tables, display_name};
+use crate::limits::{Limits, module_memory, within};
+use crate::module::{DeclKey, Import, Meta, Module, Tables, display_name};
 use crate::term::{
-    DeclId, Expr, ExprId, ExtChild, ExtId, ExtNode, Level, LevelId, LevelsId, Name, NameId, StrId,
+    DeclId, Expr, ExprId, ExtChild, ExtId, ExtNode, ImportId, Level, LevelId, LevelsId, Name,
+    NameId, StrId,
 };
 
 /// Builds a [`Module`]. Equal nodes are shared, references can only point
@@ -34,6 +36,17 @@ pub struct ModuleBuilder {
     resolved: Vec<bool>,
     decls: Vec<Decl>,
     constants: HashMap<NameId, DeclId>,
+    imports: Vec<(DeclKey, Vec<NameId>)>,
+    import_ids: HashMap<Digest, ImportId>,
+    imported: HashMap<NameId, ImportId>,
+}
+
+/// Whether a natural number literal is written the one permitted way: decimal
+/// digits without leading zeros.
+pub fn is_numeral(text: &str) -> bool {
+    !text.is_empty()
+        && text.bytes().all(|byte| byte.is_ascii_digit())
+        && (text.len() == 1 || !text.starts_with('0'))
 }
 
 fn known(what: &'static str, id: u32, len: usize) -> Result<(), IrError> {
@@ -59,7 +72,30 @@ impl ModuleBuilder {
             resolved: Vec::new(),
             decls: Vec::new(),
             constants: HashMap::new(),
+            imports: Vec::new(),
+            import_ids: HashMap::new(),
+            imported: HashMap::new(),
         }
+    }
+
+    /// Whether nothing has been declared.
+    pub fn is_empty(&self) -> bool {
+        self.decls.is_empty()
+    }
+
+    /// Number of different terms so far.
+    pub fn term_count(&self) -> usize {
+        self.tables.exprs.len()
+    }
+
+    /// Approximate memory needed to finish the module and compute its digests.
+    pub fn memory(&self) -> u64 {
+        let tables = &self.tables;
+        let symbols = tables.strings.len() + tables.names.len() + tables.levels.len();
+        let decls = self.constants.len() + self.imports.len();
+        let [terms, symbols, decls] =
+            [tables.exprs.len(), symbols, decls].map(|count| count as u64);
+        module_memory(terms, symbols, decls, self.string_bytes)
     }
 
     pub fn limits(&self) -> &Limits {
@@ -218,10 +254,7 @@ impl ModuleBuilder {
             Expr::NatLit(digits) => {
                 self.string_ok(digits)?;
                 let text = &self.tables.strings[digits.index()];
-                let canonical = !text.is_empty()
-                    && text.bytes().all(|byte| byte.is_ascii_digit())
-                    && (text.len() == 1 || !text.starts_with('0'));
-                if !canonical {
+                if !is_numeral(text) {
                     let detail = text.chars().take(40).collect();
                     return Err(IrError::Invalid { what: "numeral", detail });
                 }
@@ -250,6 +283,32 @@ impl ModuleBuilder {
         display_name(&self.tables, name)
     }
 
+    /// Whether a constant has been declared or imported.
+    pub fn knows(&self, constant: NameId) -> bool {
+        self.constants.contains_key(&constant) || self.imported.contains_key(&constant)
+    }
+
+    /// Makes a constant of another module's declaration available. Imports
+    /// that no term mentions are left out of the finished module.
+    pub fn import(&mut self, constant: NameId, from: &DeclKey) -> Result<(), IrError> {
+        self.name_ok(constant)?;
+        let next = ImportId(len32(self.imports.len()));
+        let id = *self.import_ids.entry(from.name).or_insert(next);
+        if id == next {
+            within("imports", u64::from(next.0) + 1, self.limits.decls.into())?;
+            self.imports.push((*from, Vec::new()));
+        }
+        if self.imports[id.index()].0 != *from {
+            return Err(IrError::ImportMismatch { constant: self.display(constant) });
+        }
+        if constant == NameId::ANONYMOUS || self.knows(constant) {
+            return Err(IrError::DuplicateConstant { constant: self.display(constant) });
+        }
+        self.imported.insert(constant, id);
+        self.imports[id.index()].1.push(constant);
+        Ok(())
+    }
+
     pub fn add_decl(&mut self, decl: Decl) -> Result<DeclId, IrError> {
         self.check_shape(&decl)?;
         let id = DeclId(len32(self.decls.len()));
@@ -266,7 +325,7 @@ impl ModuleBuilder {
             self.resolve(&decl)?;
         }
         for name in introduced {
-            if self.constants.insert(name, id).is_some() {
+            if self.knows(name) || self.constants.insert(name, id).is_some() {
                 return Err(IrError::DuplicateConstant { constant: self.display(name) });
             }
         }
@@ -346,7 +405,8 @@ impl ModuleBuilder {
         Ok(())
     }
 
-    /// Checks that every constant a declaration mentions has been declared.
+    /// Checks that every constant a declaration mentions has been declared or
+    /// imported.
     /// Terms seen by an earlier declaration need no second look, because
     /// declarations are only ever added.
     fn resolve(&mut self, decl: &Decl) -> Result<(), IrError> {
@@ -357,7 +417,7 @@ impl ModuleBuilder {
             }
             let expr = self.tables.exprs[id.index()];
             if let Expr::Const(name, _) | Expr::Proj { type_name: name, .. } = expr
-                && !self.constants.contains_key(&name)
+                && !self.knows(name)
             {
                 return Err(IrError::UnknownConstant {
                     decl: self.display(decl.name()),
@@ -378,10 +438,19 @@ impl ModuleBuilder {
     /// Like [`finish`](Self::finish), and also reports whether the tables
     /// already were in canonical order.
     pub(crate) fn finish_canonical(self, meta: Meta) -> (Module, bool) {
-        let Self { tables, decls, .. } = self;
+        let Self { tables, decls, imports, imported, .. } = {
+            let mut used_up = self;
+            // The canonical tables need the memory.
+            used_up.string_ids = HashMap::new();
+            used_up.name_ids = HashMap::new();
+            used_up.expr_ids = HashMap::new();
+            used_up.loose = Vec::new();
+            used_up
+        };
         let mut canon = Canonicalizer::new(&tables);
         let decls: Vec<Decl> = decls.iter().map(|decl| canon.decl(decl)).collect();
-        let unchanged = canon.is_identity();
+        let (imports, in_order) = canon.imports(&imports, &imported);
+        let unchanged = canon.is_identity() && in_order;
         let tables = canon.new;
         let mut constants = HashMap::with_capacity(decls.len());
         for (id, decl) in decls.iter().enumerate() {
@@ -389,7 +458,11 @@ impl ModuleBuilder {
                 constants.insert(head.name, DeclId(len32(id)));
             }
         }
-        (Module { meta, tables, decls, constants }, unchanged)
+        let mut imported = HashMap::new();
+        for (id, import) in imports.iter().enumerate() {
+            imported.extend(import.constants.iter().map(|&name| (name, ImportId(len32(id)))));
+        }
+        (Module { meta, tables, decls, constants, imports, imported }, unchanged)
     }
 }
 
@@ -463,6 +536,47 @@ impl<'a> Canonicalizer<'a> {
             && identity(&self.names)
             && identity(&self.levels)
             && identity(&self.exprs)
+    }
+
+    /// Keeps the imported constants that terms mention. Constants and imports
+    /// are in the order of the name table. Also says whether nothing changed.
+    fn imports(
+        &self,
+        old: &[(DeclKey, Vec<NameId>)],
+        imported: &HashMap<NameId, ImportId>,
+    ) -> (Vec<Import>, bool) {
+        if old.is_empty() {
+            return (Vec::new(), true);
+        }
+        let origins: HashMap<NameId, ImportId> = (imported.iter())
+            .filter(|(name, _)| self.names[name.index()] != UNSEEN)
+            .map(|(name, &id)| (NameId(self.names[name.index()]), id))
+            .collect();
+        let mut used: Vec<NameId> = (self.new.exprs.iter())
+            .filter_map(|expr| match *expr {
+                Expr::Const(name, _) | Expr::Proj { type_name: name, .. } => Some(name),
+                _ => None,
+            })
+            .filter(|name| origins.contains_key(name))
+            .collect();
+        used.sort_unstable();
+        used.dedup();
+        let mut order: Vec<ImportId> = Vec::new();
+        let mut constants: HashMap<ImportId, Vec<NameId>> = HashMap::new();
+        for name in used {
+            let list = constants.entry(origins[&name]).or_default();
+            if list.is_empty() {
+                order.push(origins[&name]);
+            }
+            list.push(name);
+        }
+        let new: Vec<Import> = (order.iter())
+            .map(|id| Import { key: old[id.index()].0, constants: constants[id][..].into() })
+            .collect();
+        let unchanged = old.len() == new.len()
+            && (old.iter().zip(&new))
+                .all(|((key, names), import)| *key == import.key && names[..] == *import.constants);
+        (new, unchanged)
     }
 
     fn string(&mut self, id: StrId) -> StrId {

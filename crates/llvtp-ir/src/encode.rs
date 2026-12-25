@@ -24,7 +24,8 @@ pub(crate) mod section {
     pub const EXPRS: u32 = 5;
     pub const DECLS: u32 = 6;
     pub const INDEX: u32 = 7;
-    pub const REQUIRED: [u32; 7] = [META, STRINGS, NAMES, LEVELS, EXPRS, DECLS, INDEX];
+    pub const IMPORTS: u32 = 8;
+    pub const REQUIRED: [u32; 8] = [META, STRINGS, NAMES, LEVELS, EXPRS, DECLS, INDEX, IMPORTS];
 }
 
 /// Extra data stored next to a module. Not covered by the module's digests.
@@ -125,6 +126,9 @@ pub fn encode_with(module: &Module, optional: &[OptionalSection]) -> Vec<u8> {
             out.u32(name);
             out.u32(decl);
         }
+    });
+    add(section::IMPORTS, module.imports.len(), &|out| {
+        module.imports.iter().for_each(|import| layout::import(out, import));
     });
     for extra in optional {
         add(OPTIONAL | extra.kind, 1, &|out| out.bytes(&extra.bytes));

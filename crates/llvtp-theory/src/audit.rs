@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 
-use llvtp_ir::{Decl, Digest, Expr, Module, ModuleDigests};
+use llvtp_ir::{Decl, Digest, Expr, Library, LinkedId, Module, ModuleDigests};
 
 use crate::manifest::{Manifest, Role};
 
@@ -22,7 +22,7 @@ pub struct AuditOptions {
     pub required: Vec<String>,
 }
 
-/// How a module uses one of the axioms it declares.
+/// How declarations use one of the axioms.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AxiomUse {
     pub name: String,
@@ -35,7 +35,7 @@ pub struct AxiomUse {
     pub pinned: bool,
 }
 
-/// What an audit found out about an acceptable module.
+/// What an audit found out about acceptable modules.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AuditReport {
     pub axioms: Vec<AxiomUse>,
@@ -43,7 +43,7 @@ pub struct AuditReport {
     pub primitives: Vec<String>,
 }
 
-/// A reason to refuse a module before any checker sees it.
+/// A reason to refuse modules before any checker sees them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Violation {
@@ -97,7 +97,7 @@ impl fmt::Display for Violation {
             Self::ProducerMismatch { number } => {
                 write!(f, "the producer does not define theory revision {number}")
             }
-            Self::Empty => write!(f, "module declares nothing"),
+            Self::Empty => write!(f, "nothing is declared"),
             Self::ForeignTerm { kind } => write!(f, "the theory has no `{kind}` terms"),
             Self::ForeignDeclaration { name, kind } => {
                 write!(f, "`{name}`: the theory has no `{kind}` declarations")
@@ -133,132 +133,203 @@ fn term_kind(expr: Expr) -> &'static str {
     }
 }
 
+/// Violations beyond this many are counted as one.
+const MAX_VIOLATIONS: usize = 1000;
+
 /// Checks everything that external checkers do not.
 ///
 /// Checkers evaluate some constants, such as `Nat.add`, with built-in code
 /// that they select by name, and they accept any axiom as given. A module that
 /// redefines the former or misstates the latter can prove a contradiction and
-/// still be accepted. All violations are returned, not just the first.
-pub fn audit(
-    manifest: &Manifest,
-    module: &Module,
-    digests: &ModuleDigests,
-    options: &AuditOptions,
-) -> Result<AuditReport, Vec<Violation>> {
-    let meta = module.meta();
-    if meta.theory != manifest.theory {
-        return Err(vec![Violation::WrongTheory { found: meta.theory.clone() }]);
-    }
-    let number = meta.theory_revision;
-    if manifest.revision(number).is_none() {
-        return Err(vec![Violation::UnknownRevision { number }]);
-    }
+/// still be accepted.
+///
+/// Modules are looked at one by one, after they have been linked, so what is
+/// said about a declaration takes everything it imports into account.
+#[derive(Debug)]
+pub struct Auditor<'a> {
+    manifest: &'a Manifest,
+    options: &'a AuditOptions,
+    permitted: Vec<PermittedAxiom>,
+    violations: Vec<Violation>,
+    /// The theory is not the manifest's, so nothing else can be judged.
+    foreign: bool,
+    empty: bool,
+    primitives: BTreeSet<String>,
+    uses: BTreeMap<LinkedId, AxiomUse>,
+    /// Axioms that some declaration depends on without permission.
+    reported: HashSet<LinkedId>,
+    required: Vec<Option<LinkedId>>,
+}
 
-    let mut violations = Vec::new();
-    let claimed =
-        manifest.revision_of(&meta.producer_name, &meta.producer_version, &meta.producer_commit);
-    if claimed.is_none_or(|revision| revision.number != number) {
-        violations.push(Violation::ProducerMismatch { number });
-    }
-    if module.decls().is_empty() {
-        violations.push(Violation::Empty);
-    }
-
-    let kinds: BTreeSet<&str> = module.exprs().iter().map(|&expr| term_kind(expr)).collect();
-    for kind in kinds {
-        if !manifest.terms.iter().any(|known| known == kind) {
-            violations.push(Violation::ForeignTerm { kind });
-        }
-    }
-    for decl in module.decls() {
-        let name = || module.display_name(decl.name());
-        if !manifest.declarations.iter().any(|known| known == decl.kind()) {
-            violations.push(Violation::ForeignDeclaration { name: name(), kind: decl.kind() });
-        }
-        if decl.is_unsafe() {
-            violations.push(Violation::Unsafe { name: name() });
+impl<'a> Auditor<'a> {
+    pub fn new(manifest: &'a Manifest, options: &'a AuditOptions) -> Self {
+        let defaults = || {
+            let permit = |name: &String| PermittedAxiom { name: name.clone(), digest: None };
+            manifest.default_axioms.iter().map(permit).collect()
+        };
+        Self {
+            manifest,
+            options,
+            permitted: options.axioms.clone().unwrap_or_else(defaults),
+            violations: Vec::new(),
+            foreign: false,
+            empty: true,
+            primitives: BTreeSet::new(),
+            uses: BTreeMap::new(),
+            reported: HashSet::new(),
+            required: vec![None; options.required.len()],
         }
     }
 
-    let index = module.name_index();
-    let mut primitives: BTreeMap<&str, (Digest, bool)> = BTreeMap::new();
-    for pin in manifest.pins(Role::Primitive, number) {
-        if let Some(id) = index.find(&pin.name) {
-            let found = digests.decl(id).semantic_closure;
-            primitives.entry(&pin.name).or_insert((found, false)).1 |= found == pin.digest;
-        }
+    /// Whether no violation has been found yet.
+    pub fn is_clean(&self) -> bool {
+        self.violations.is_empty()
     }
-    let mut report = AuditReport::default();
-    for (name, (found, matches)) in primitives {
-        if matches {
-            report.primitives.push(name.to_owned());
-        } else {
-            violations.push(Violation::Primitive { name: name.to_owned(), found });
+
+    fn violation(&mut self, violation: Violation) {
+        if self.violations.len() < MAX_VIOLATIONS {
+            self.violations.push(violation);
         }
     }
 
-    let defaults = || {
-        let permit = |name: &String| PermittedAxiom { name: name.clone(), digest: None };
-        manifest.default_axioms.iter().map(permit).collect()
-    };
-    let permitted = options.axioms.clone().unwrap_or_else(defaults);
-    let mut allowed = HashSet::new();
-    let mut uses = BTreeMap::new();
-    for id in module.decl_ids() {
-        let decl = module.decl(id);
-        let Decl::Axiom { .. } = decl else { continue };
-        let name = module.display_name(decl.name());
-        let digest = digests.decl(id).semantic_closure;
-        let entry = permitted.iter().find(|entry| entry.name == name);
+    /// Looks at a module whose first declaration has number `first` in the
+    /// library.
+    pub fn module(
+        &mut self,
+        module: &Module,
+        digests: &ModuleDigests,
+        library: &Library,
+        first: LinkedId,
+    ) {
+        let manifest = self.manifest;
+        let meta = module.meta();
+        let number = meta.theory_revision;
+        if self.foreign {
+            return;
+        }
+        if meta.theory != manifest.theory {
+            self.foreign = true;
+            return self.violation(Violation::WrongTheory { found: meta.theory.clone() });
+        }
+        if manifest.revision(number).is_none() {
+            self.foreign = true;
+            return self.violation(Violation::UnknownRevision { number });
+        }
+        let claimed = manifest.revision_of(
+            &meta.producer_name,
+            &meta.producer_version,
+            &meta.producer_commit,
+        );
+        if claimed.is_none_or(|revision| revision.number != number) {
+            self.violation(Violation::ProducerMismatch { number });
+        }
+        self.empty &= module.decls().is_empty();
+
+        let kinds: BTreeSet<&str> = module.exprs().iter().map(|&expr| term_kind(expr)).collect();
+        for kind in kinds {
+            if !manifest.terms.iter().any(|known| known == kind) {
+                self.violation(Violation::ForeignTerm { kind });
+            }
+        }
+        for decl in module.decls() {
+            let name = || module.display_name(decl.name());
+            if !manifest.declarations.iter().any(|known| known == decl.kind()) {
+                self.violation(Violation::ForeignDeclaration { name: name(), kind: decl.kind() });
+            }
+            if decl.is_unsafe() {
+                self.violation(Violation::Unsafe { name: name() });
+            }
+        }
+
+        let index = module.name_index();
+        let mut primitives: BTreeMap<&str, (Digest, bool)> = BTreeMap::new();
+        for pin in manifest.pins(Role::Primitive, number) {
+            if let Some(id) = index.find(&pin.name) {
+                let found = digests.decl(id).semantic_closure;
+                primitives.entry(&pin.name).or_insert((found, false)).1 |= found == pin.digest;
+            }
+        }
+        for (name, (found, matches)) in primitives {
+            if matches {
+                self.primitives.insert(name.to_owned());
+            } else {
+                self.violation(Violation::Primitive { name: name.to_owned(), found });
+            }
+        }
+        let options = self.options;
+        for (name, place) in options.required.iter().zip(&mut self.required) {
+            if let Some(id) = index.find(name) {
+                *place = Some(first.offset(id));
+            }
+        }
+
+        for id in module.decl_ids() {
+            if let Decl::Axiom { .. } = module.decl(id) {
+                let name = module.display_name(module.decl(id).name());
+                self.axiom(name, digests.decl(id).semantic_closure, number, first.offset(id));
+            }
+        }
+        for id in module.decl_ids() {
+            let linked = first.offset(id);
+            for &axiom in library.axioms(linked) {
+                if axiom == linked {
+                    continue;
+                }
+                let used = self.uses.get_mut(&axiom).expect("axiom sets contain only axioms");
+                used.dependents += 1;
+                if !used.permitted && self.reported.insert(axiom) {
+                    let name = used.name.clone();
+                    let used_by = module.display_name(module.decl(id).name());
+                    self.violation(Violation::Axiom { name, used_by });
+                }
+            }
+        }
+    }
+
+    fn axiom(&mut self, name: String, digest: Digest, revision: u32, id: LinkedId) {
+        let entry = self.permitted.iter().find(|entry| entry.name == name);
         let expected: Vec<Digest> = match entry.and_then(|entry| entry.digest) {
             Some(digest) => vec![digest],
-            None => (manifest.pins(Role::Axiom, number))
+            None => (self.manifest.pins(Role::Axiom, revision))
                 .filter(|pin| pin.name == name)
                 .map(|pin| pin.digest)
                 .collect(),
         };
         let pinned = !expected.is_empty();
         let matches = !pinned || expected.contains(&digest);
-        if entry.is_some() && !matches {
-            violations.push(Violation::AxiomStatement { name: name.clone(), found: digest });
-        }
         let permitted = entry.is_some() && matches;
-        if permitted {
-            allowed.insert(id);
+        if entry.is_some() && !matches {
+            self.violation(Violation::AxiomStatement { name: name.clone(), found: digest });
         }
-        uses.insert(id, AxiomUse { name, digest, dependents: 0, permitted, pinned });
+        self.uses.insert(id, AxiomUse { name, digest, dependents: 0, permitted, pinned });
     }
 
-    let mut reported = HashSet::new();
-    for id in module.decl_ids() {
-        for axiom in digests.axioms(id) {
-            if *axiom == id {
-                continue;
-            }
-            let axiom_use = uses.get_mut(axiom).expect("axiom sets contain only axioms");
-            axiom_use.dependents += 1;
-            if !allowed.contains(axiom) && reported.insert(*axiom) {
-                violations.push(Violation::Axiom {
-                    name: axiom_use.name.clone(),
-                    used_by: module.display_name(module.decl(id).name()),
-                });
+    /// Concludes after the last module. Returns all violations, not just the
+    /// first.
+    pub fn finish(mut self) -> Result<AuditReport, Vec<Violation>> {
+        if self.foreign {
+            return Err(self.violations);
+        }
+        if self.empty {
+            self.violation(Violation::Empty);
+        }
+        let options = self.options;
+        for (name, place) in options.required.iter().zip(std::mem::take(&mut self.required)) {
+            match place {
+                None => self.violation(Violation::Missing { name: name.clone() }),
+                // An axiom nobody uses is harmless, but it is not a proof either.
+                Some(id) if self.uses.get(&id).is_some_and(|axiom| !axiom.permitted) => {
+                    self.violation(Violation::Axiom { name: name.clone(), used_by: name.clone() });
+                }
+                Some(_) => {}
             }
         }
-    }
-    for name in &options.required {
-        let Some(id) = index.find(name) else {
-            violations.push(Violation::Missing { name: name.clone() });
-            continue;
-        };
-        // An axiom nobody uses is harmless, but it is not a proof either.
-        if uses.contains_key(&id) && !allowed.contains(&id) {
-            violations.push(Violation::Axiom { name: name.clone(), used_by: name.clone() });
+        if !self.violations.is_empty() {
+            return Err(self.violations);
         }
+        Ok(AuditReport {
+            axioms: self.uses.into_values().collect(),
+            primitives: self.primitives.into_iter().collect(),
+        })
     }
-
-    if !violations.is_empty() {
-        return Err(violations);
-    }
-    report.axioms = uses.into_values().collect();
-    Ok(report)
 }

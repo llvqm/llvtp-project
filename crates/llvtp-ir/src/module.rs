@@ -3,8 +3,9 @@ use std::fmt::Write;
 use std::sync::Arc;
 
 use crate::decl::Decl;
+use crate::digest::Digest;
 use crate::term::{
-    DeclId, Expr, ExprId, ExtId, ExtNode, Level, LevelId, LevelsId, Name, NameId, StrId,
+    DeclId, Expr, ExprId, ExtId, ExtNode, ImportId, Level, LevelId, LevelsId, Name, NameId, StrId,
 };
 
 /// Where a module came from and which theory it claims to belong to. None of
@@ -18,6 +19,26 @@ pub struct Meta {
     pub producer_commit: String,
     pub source_format: String,
     pub source_version: String,
+}
+
+/// Identifies a declaration by content, wherever it is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeclKey {
+    /// Digest of the declaration's name; for an inductive block, of its first
+    /// type's name.
+    pub name: Digest,
+    pub closure: Digest,
+    pub semantic_closure: Digest,
+}
+
+/// A declaration of another module that a module uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Import {
+    /// What the module expects. Only [`crate::Library::link`] finds out whether
+    /// there is such a declaration.
+    pub key: DeclKey,
+    /// The declaration's constants that the module mentions, in table order.
+    pub constants: Box<[NameId]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -38,6 +59,8 @@ pub struct Module {
     pub(crate) tables: Tables,
     pub(crate) decls: Vec<Decl>,
     pub(crate) constants: HashMap<NameId, DeclId>,
+    pub(crate) imports: Vec<Import>,
+    pub(crate) imported: HashMap<NameId, ImportId>,
 }
 
 impl Module {
@@ -67,6 +90,27 @@ impl Module {
     /// The declaration that introduces a constant.
     pub fn declaring(&self, constant: NameId) -> Option<DeclId> {
         self.constants.get(&constant).copied()
+    }
+
+    /// Declarations of other modules that this one uses. Empty for a
+    /// self-contained module.
+    pub fn imports(&self) -> &[Import] {
+        &self.imports
+    }
+
+    pub fn import(&self, id: ImportId) -> &Import {
+        &self.imports[id.index()]
+    }
+
+    /// Approximate memory that building this module and its digests took.
+    pub fn memory(&self) -> u64 {
+        let tables = &self.tables;
+        let symbols = tables.strings.len() + tables.names.len() + tables.levels.len();
+        let decls = self.constants.len() + self.imports.len();
+        let bytes: usize = tables.strings.iter().map(|string| string.len()).sum();
+        let [terms, symbols, decls, bytes] =
+            [tables.exprs.len(), symbols, decls, bytes].map(|count| count as u64);
+        crate::limits::module_memory(terms, symbols, decls, bytes)
     }
 
     pub fn string(&self, id: StrId) -> &str {

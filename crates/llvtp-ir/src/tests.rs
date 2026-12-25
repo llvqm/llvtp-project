@@ -176,7 +176,7 @@ fn format_is_pinned() {
 }
 
 const GOLDEN_CONTAINER: &str =
-    "sha256:1c24e9da53fcb3d4e1f029bdf5d92dfdf261536f59df1b13d4b7b95f58f9fc4e";
+    "sha256:9e4f506eba4f7f44c4efb8c5ab313b3fa28710038431b641a173bf9f90ea91da";
 const GOLDEN_MODULE: &str =
     "sha256:62e388f1fafa3ecd281daec31cede82a31439b88e4cb2c4a93d71ed9b5a2e6a6";
 
@@ -258,7 +258,14 @@ fn consistent_forgeries_are_detected() {
     for kind in section::REQUIRED {
         for change in [1, usize::MAX] {
             let error = forged_error(kind, |_, count| *count = count.wrapping_add(change));
-            assert!(matches!(error, IrError::Malformed { .. }), "section {kind}: {error}");
+            // There are no imports, so one less is a very large number.
+            let limit = kind == section::IMPORTS && change != 1;
+            let expected = if limit {
+                matches!(error, IrError::Limit { .. })
+            } else {
+                matches!(error, IrError::Malformed { .. })
+            };
+            assert!(expected, "section {kind}: {error}");
         }
     }
     let error = forged_error(section::EXPRS, |_, count| *count = usize::MAX);
@@ -351,6 +358,7 @@ fn limits_are_enforced() {
         Limits { exprs: 3, ..default.clone() },
         Limits { decls: 3, ..default.clone() },
         Limits { list_len: 0, ..default.clone() },
+        Limits { memory: 5000, ..default.clone() },
     ];
     for limits in tight {
         let error = decode(&bytes, &limits).unwrap_err();
@@ -418,8 +426,12 @@ fn closures_follow_dependencies() {
     assert_eq!(l.decl(user).semantic, r.decl(user).semantic);
     assert_ne!(l.decl(user).semantic_closure, r.decl(user).semantic_closure);
     assert_eq!(l.decl(find("unrelated")), r.decl(find("unrelated")));
-    assert_eq!(l.deps(user), [find("P")]);
-    assert_eq!(l.axioms(user), [find("P"), user]);
+    assert_eq!(l.deps(user), [Dep::Local(find("P"))]);
+    let mut library = Library::new();
+    let first = library.link(&left, &l, &Limits::default()).unwrap();
+    let [p, user] = [find("P"), user].map(|id| first.offset(id));
+    assert_eq!(library.axioms(user), [p, user]);
+    assert_eq!(library.digest(0), l.module());
 }
 
 #[test]
@@ -473,4 +485,252 @@ fn digest_text_is_strict() {
     assert!(text.to_uppercase().parse::<Digest>().is_err());
     assert!(text[7..].parse::<Digest>().is_err());
     assert!(text[..70].parse::<Digest>().is_err());
+}
+
+/// `P : Prop`, `p : P` and an unused `Q : Prop`.
+fn base(p_is_arrow: bool) -> Module {
+    let mut b = builder();
+    let prop = prop(&mut b);
+    let arrow = pi(&mut b, "x", prop, prop);
+    axiom(&mut b, "P", if p_is_arrow { arrow } else { prop }).unwrap();
+    let p = constant(&mut b, "P");
+    axiom(&mut b, "p", p).unwrap();
+    axiom(&mut b, "Q", prop).unwrap();
+    b.finish(meta())
+}
+
+fn add_users(b: &mut ModuleBuilder) {
+    let p = constant(b, "P");
+    let proof = constant(b, "p");
+    let head = head(b, "again", p);
+    b.add_decl(Decl::Theorem { head, value: proof, all: Box::new([]) }).unwrap();
+    let ty = pi(b, "x", p, p);
+    axiom(b, "f", ty).unwrap();
+}
+
+/// A module that uses `P` and `p` from another one. `Q` is imported without
+/// being used.
+fn user(of: &Module) -> Module {
+    let digests = digests(of);
+    let mut b = builder();
+    for path in ["Q", "p", "P"] {
+        let id = of.name_index().find(path).unwrap();
+        let DeclDigests { closure, semantic_closure, .. } = *digests.decl(id);
+        let key = DeclKey { name: *digests.name(of.decl(id).name()), closure, semantic_closure };
+        let name = name(&mut b, path);
+        b.import(name, &key).unwrap();
+        let error = b.import(name, &key).unwrap_err();
+        assert!(matches!(error, IrError::DuplicateConstant { .. }), "{error}");
+    }
+    add_users(&mut b);
+    b.finish(meta())
+}
+
+fn link(library: &mut Library, module: &Module) -> Result<LinkedId, IrError> {
+    library.link(module, &digests(module), &Limits::default())
+}
+
+#[test]
+fn division_into_modules_does_not_change_digests() {
+    let base = base(false);
+    let split = user(&base);
+    assert_eq!(split.imports().len(), 2);
+    let whole = {
+        let mut b = builder();
+        let prop = prop(&mut b);
+        axiom(&mut b, "P", prop).unwrap();
+        let p = constant(&mut b, "P");
+        axiom(&mut b, "p", p).unwrap();
+        axiom(&mut b, "Q", prop).unwrap();
+        add_users(&mut b);
+        b.finish(meta())
+    };
+    let (one, two) = (digests(&whole), digests(&split));
+    for path in ["again", "f"] {
+        let find = |module: &Module| module.name_index().find(path).unwrap();
+        assert_eq!(one.decl(find(&whole)), two.decl(find(&split)), "{path}");
+    }
+    let mut library = Library::new();
+    link(&mut library, &base).unwrap();
+    let first = link(&mut library, &split).unwrap();
+    assert_eq!(library.digest(0), one.module());
+    assert_eq!(library.digest(base.decls().len()), two.module());
+
+    let mut single = Library::new();
+    link(&mut single, &whole).unwrap();
+    let again = first.offset(split.name_index().find("again").unwrap());
+    assert_eq!(library.axioms(again), single.axioms(again));
+    assert_eq!(library.axioms(again).len(), 2);
+}
+
+#[test]
+fn modules_link_only_to_what_they_were_made_for() {
+    let (good, bad) = (base(false), base(true));
+    let split = user(&good);
+
+    let mut library = Library::new();
+    let error = link(&mut library, &split).unwrap_err();
+    assert_eq!(error, IrError::MissingImport { constant: "P".into() });
+    link(&mut library, &bad).unwrap();
+    let before = library.digest(0);
+    // `p` has the same declaration in both, but rests on another `P`.
+    for constant in ["P", "p"] {
+        let error = link(&mut library, &split).unwrap_err();
+        assert_eq!(error, IrError::ImportMismatch { constant: "P".into() }, "{constant}");
+    }
+    assert_eq!((library.len(), library.digest(0)), (3, before));
+
+    let mut library = Library::new();
+    link(&mut library, &good).unwrap();
+    let error = link(&mut library, &good).unwrap_err();
+    assert_eq!(error, IrError::DuplicateConstant { constant: "P".into() });
+    link(&mut library, &split).unwrap();
+    library.truncate(3);
+    link(&mut library, &split).unwrap();
+    assert_eq!((library.len(), library.constant_count(), library.missing()), (5, 5, 0));
+
+    let mut other = split.clone();
+    other.meta.theory_revision += 1;
+    library.truncate(3);
+    let error = link(&mut library, &other).unwrap_err();
+    assert!(matches!(error, IrError::MixedTheories { .. }), "{error}");
+
+    let mut open = Library::open();
+    link(&mut open, &split).unwrap();
+    assert_eq!(open.missing(), 2);
+    // An open library still notices what contradicts it.
+    let mut open = Library::open();
+    link(&mut open, &bad).unwrap();
+    assert!(matches!(link(&mut open, &split), Err(IrError::ImportMismatch { .. })));
+}
+
+/// A module cannot attribute a constant to a declaration that does not
+/// introduce it, or hide that it uses something of the same name.
+#[test]
+fn imports_must_name_the_right_declaration() {
+    let base = base(false);
+    let digests = digests(&base);
+    let key = |path: &str| {
+        let id = base.name_index().find(path).unwrap();
+        let DeclDigests { closure, semantic_closure, .. } = *digests.decl(id);
+        DeclKey { name: *digests.name(base.decl(id).name()), closure, semantic_closure }
+    };
+    let attempt = |constant_path: &str, key: DeclKey| {
+        let mut b = builder();
+        let id = name(&mut b, constant_path);
+        b.import(id, &key).unwrap();
+        let ty = constant(&mut b, constant_path);
+        axiom(&mut b, "new", ty).unwrap();
+        let mut library = Library::new();
+        link(&mut library, &base).unwrap();
+        link(&mut library, &b.finish(meta())).unwrap_err()
+    };
+    let mismatch = |constant: &str| IrError::ImportMismatch { constant: constant.into() };
+    // `Q` passed off as `P`, a constant that does not exist, and a false claim
+    // about only one of the two closures.
+    assert_eq!(attempt("Q", key("P")), mismatch("Q"));
+    assert_eq!(attempt("R", key("P")), mismatch("R"));
+    for field in 0..2 {
+        let mut claim = key("P");
+        let other = key("p");
+        if field == 0 {
+            claim.closure = other.closure;
+        } else {
+            claim.semantic_closure = other.semantic_closure;
+        }
+        assert_eq!(attempt("P", claim), mismatch("P"));
+    }
+
+    // One declaration cannot have two contents, or be both here and elsewhere.
+    let mut b = builder();
+    let (p, q) = (name(&mut b, "P"), name(&mut b, "Q"));
+    b.import(p, &key("P")).unwrap();
+    let error = b.import(q, &DeclKey { closure: key("Q").closure, ..key("P") }).unwrap_err();
+    assert_eq!(error, mismatch("Q"));
+    let prop = prop(&mut b);
+    let error = axiom(&mut b, "P", prop).unwrap_err();
+    assert_eq!(error, IrError::DuplicateConstant { constant: "P".into() });
+}
+
+#[test]
+fn imports_are_stored_in_canonical_form() {
+    let base = base(false);
+    let module = user(&base);
+    let bytes = encode(&module);
+    assert_eq!(decode(&bytes, &Limits::default()).unwrap().module, module);
+    assert_eq!(sha256(&bytes).to_string(), GOLDEN_IMPORTS);
+    for at in 0..bytes.len() {
+        let mut bad = bytes.clone();
+        bad[at] ^= 0x10;
+        assert!(decode(&bad, &Limits::default()).is_err(), "byte {at}");
+    }
+
+    let entry = 3 * 32 + 4 + 4;
+    let edited = |edit: &dyn Fn(&mut Vec<u8>, &mut usize)| {
+        let bytes = forge(&module, encode::section::IMPORTS, edit);
+        decode(&bytes, &Limits::default()).unwrap_err()
+    };
+    let order = IrError::NotCanonical { what: "table order" };
+    // Imports in another order.
+    assert_eq!(edited(&|bytes, _| bytes.rotate_left(entry)), order);
+    // An import without constants, and one that no term uses.
+    let unused = |constants: &[u32]| {
+        let mut extra = vec![7; 3 * 32];
+        extra.extend_from_slice(&u32::try_from(constants.len()).unwrap().to_le_bytes());
+        constants.iter().for_each(|id| extra.extend_from_slice(&id.to_le_bytes()));
+        edited(&|bytes, count| {
+            bytes.extend_from_slice(&extra);
+            *count += 1;
+        })
+    };
+    assert_eq!(unused(&[]), order);
+    let x = module.names().len() as u32 - 1;
+    assert!(matches!(
+        unused(&[x]),
+        IrError::NotCanonical { .. } | IrError::DuplicateConstant { .. }
+    ));
+    // Leaving one out makes its constant unknown.
+    let error = edited(&|bytes, count| {
+        bytes.truncate(bytes.len() - entry);
+        *count -= 1;
+    });
+    assert!(matches!(error, IrError::UnknownConstant { .. }), "{error}");
+}
+
+const GOLDEN_IMPORTS: &str =
+    "sha256:581c3c027bd4795d3e9734226dd3d6aa1271a45a072c5c1371201745a75f72db";
+
+#[test]
+fn containers_can_follow_each_other() {
+    let base = base(false);
+    let modules = [user(&base), base];
+    let [second, first] = &modules;
+    let parts = [encode(first), encode(second)];
+    let bytes = parts.concat();
+    let read = |bytes: &[u8]| {
+        let mut containers = Containers::new(bytes, Limits::default());
+        let mut modules = Vec::new();
+        loop {
+            match containers.read_next() {
+                Ok(Some(container)) => modules.push(container.module),
+                Ok(None) => return Ok(modules),
+                Err(ReadError::Ir(error)) => return Err(error),
+                Err(ReadError::Io(error)) => panic!("{error}"),
+            }
+        }
+    };
+    assert_eq!(read(&bytes).unwrap(), [first.clone(), second.clone()]);
+    for len in 0..bytes.len() {
+        let whole = len == 0 || len == parts[0].len();
+        assert_eq!(read(&bytes[..len]).is_ok(), whole, "length {len}");
+    }
+    assert!(read(&[&bytes[..], &[0; 8]].concat()).is_err());
+
+    // A header that announces more than there is or than is allowed.
+    let mut long = parts[0].clone();
+    long[31] = 0x40;
+    assert!(matches!(read(&long), Err(IrError::Limit { .. })));
+    let mut long = parts[0].clone();
+    long[27] = 0x10;
+    assert!(matches!(read(&long), Err(IrError::Malformed { what: "file length", .. })));
 }

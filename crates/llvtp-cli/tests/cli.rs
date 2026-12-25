@@ -3,7 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use llvtp_kernel::{TempDir, Toolchain};
+use llvtp_kernel::Toolchain;
+use llvtp4lean::TempDir;
 
 fn fixture(name: &str) -> String {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
@@ -61,6 +62,31 @@ fn modules_can_be_converted_and_compared() {
     assert!(info.contains("inductive Nat.zero\n"), "{info}");
     shell.expect(1, "info a.llvtp --decl Nat.missing");
 
+    // A library in several files, of which the second needs the first.
+    let mini = shell.path("mini.ndjson");
+    let source = std::fs::read_to_string(&core).unwrap();
+    let end = source.find("{\"thm\"").unwrap();
+    std::fs::write(&mini, &source[..end]).unwrap();
+    shell.expect(0, "import mini.ndjson -o first.llvtp --module-terms 200");
+    let line = format!("import {core} --base first.llvtp -o second.llvtp --module-terms 200");
+    let (out, _) = shell.expect(0, &line);
+    let digest = imported.lines().next().unwrap().strip_prefix("module ").unwrap();
+    assert!(out.contains(&format!("with base {digest}\n")), "{out}");
+    let (info, _) = shell.expect(0, "info first.llvtp second.llvtp");
+    assert!(info.starts_with(&format!("module {digest}\n")), "{info}");
+    assert!(info.contains("\nmissing imports 0\n"), "{info}");
+    shell.expect(0, "export first.llvtp second.llvtp -o both.ndjson");
+    shell.expect(0, "import both.ndjson -o b.llvtp");
+    assert_eq!(read("a.llvtp"), read("b.llvtp"));
+    // Alone, it can be looked at but not used.
+    let (info, _) = shell.expect(0, "info second.llvtp --decl funext");
+    assert!(info.contains("axioms unknown"), "{info}");
+    shell.expect(1, "diff second.llvtp a.llvtp");
+    for line in ["export second.llvtp", "check second.llvtp", "export second.llvtp first.llvtp"] {
+        let (_, err) = shell.expect(3, line);
+        assert!(err.contains("second.llvtp") && err.contains("import"), "{err}");
+    }
+
     let older = fixture("core-4.35.0.ndjson");
     let (same, _) = shell.expect(0, &format!("diff {older} a.llvtp"));
     assert!(same.contains("0 removed, 0 added, 0 changed\n"), "{same}");
@@ -76,11 +102,17 @@ fn problems_have_their_own_exit_statuses() {
         "frobnicate",
         "import x",
         "info",
-        "info a b",
+        "diff a",
         "info a --color",
         "check a --timeout 0",
         "check a --timeout 1 --timeout 2",
         "check a --require",
+        "check a --backend other",
+        "check a --max-memory 0",
+        "check a --max-memory 1T",
+        "import a -o b --max-memory",
+        "import a -o b --module-terms 0",
+        "certificate a",
     ] {
         let (out, err) = shell.expect(2, line);
         assert!(out.is_empty() && err.contains("Usage:"), "{line}");
@@ -95,6 +127,15 @@ fn problems_have_their_own_exit_statuses() {
     std::fs::write(shell.path("bad.llvtp"), bytes).unwrap();
     let (_, err) = shell.expect(3, "info bad.llvtp");
     assert!(err.contains("digest mismatch"), "{err}");
+
+    // A command that fails leaves no output and no older file damaged.
+    let before = std::fs::read(shell.path("a.llvtp")).unwrap();
+    let core = fixture("core-4.37.1.ndjson");
+    let (_, err) = shell.expect(3, &format!("import {core} -o a.llvtp --max-memory 10K"));
+    assert!(err.contains("memory > 10240"), "{err}");
+    shell.expect(3, "export bad.llvtp -o new.ndjson");
+    assert_eq!(std::fs::read(shell.path("a.llvtp")).unwrap(), before);
+    assert_eq!(std::fs::read_dir(shell.dir.path()).unwrap().count(), 2);
 }
 
 #[test]
@@ -125,4 +166,11 @@ fn proofs_are_checked() {
     refused("check a.llvtp --require Nat.missing", "`Nat.missing` is not declared");
     refused("check a.llvtp --no-default-axioms --axiom propext", "`Quot.sound`");
     shell.expect(0, "check a.llvtp --no-default-axioms --axiom propext --axiom Quot.sound");
+
+    // The certificate is about declarations, not about files.
+    let core = fixture("core-4.37.1.ndjson");
+    shell.expect(0, &format!("import {core} -o parts.llvtp --module-terms 100"));
+    shell.expect(0, "certificate parts.llvtp a.cert");
+    let (out, _) = shell.expect(0, "check parts.llvtp --cross-check --max-memory 4M");
+    assert!(out.starts_with("accepted\n"), "{out}");
 }

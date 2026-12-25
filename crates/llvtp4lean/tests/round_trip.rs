@@ -1,9 +1,9 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use llvtp_ir::{Limits, Module, ModuleDigests, decode, encode};
+use llvtp_ir::{IrError, Library, Limits, Module, ModuleDigests, decode, encode};
 use llvtp_theory::Manifest;
-use llvtp4lean::{ImportErrorKind, emit, import};
+use llvtp4lean::{Emitter, ImportError, ImportErrorKind, Importer, emit};
 
 const VERSIONS: [&str; 3] = ["4.35.0", "4.36.0", "4.37.1"];
 
@@ -12,14 +12,39 @@ fn fixture(version: &str) -> String {
     std::fs::read_to_string(dir.join(format!("core-{version}.ndjson"))).unwrap()
 }
 
-fn read(text: &str) -> Result<Module, llvtp4lean::ImportError> {
-    import(text.as_bytes(), &Manifest::lean4(), &Limits::default())
+/// Adds the modules of an export to a library and returns them.
+fn read_into(
+    library: &mut Library,
+    text: &str,
+    module_terms: usize,
+    limits: &Limits,
+) -> Result<Vec<Module>, ImportError> {
+    let manifest = Manifest::lean4();
+    let mut importer = Importer::new(&manifest, limits.clone(), module_terms, text.as_bytes());
+    let mut modules = Vec::new();
+    while let Some(imported) = importer.next_module(library)? {
+        modules.push(imported.module);
+    }
+    Ok(modules)
+}
+
+fn read(text: &str) -> Result<Module, ImportError> {
+    let limits = Limits::default();
+    let mut modules = read_into(&mut Library::new(), text, usize::MAX, &limits)?;
+    assert_eq!(modules.len(), 1);
+    Ok(modules.remove(0))
 }
 
 fn write(module: &Module) -> String {
     let mut out = Vec::new();
     emit(module, &mut out).unwrap();
     String::from_utf8(out).unwrap()
+}
+
+fn write_all(modules: &[Module]) -> String {
+    let mut emitter = Emitter::new(Vec::new(), &Limits::default());
+    modules.iter().for_each(|module| emitter.module(module).unwrap());
+    String::from_utf8(emitter.finish().unwrap()).unwrap()
 }
 
 /// Records without identifiers, which may be numbered differently.
@@ -44,6 +69,205 @@ fn exports_survive_storage() {
         assert_eq!(shape(&emitted), shape(&source), "{version}");
         assert_eq!(encode(&read(&emitted).unwrap()), encode(&module), "{version}");
     }
+}
+
+/// However an export is divided, the digests and what checkers see are the same.
+#[test]
+fn division_is_only_packaging() {
+    let source = fixture("4.35.0");
+    let whole = read(&source).unwrap();
+    let expected = ModuleDigests::compute(&whole, &Limits::default()).unwrap().module();
+    let mut last = usize::MAX;
+    for module_terms in [1, 10, 100, 1000] {
+        let mut library = Library::new();
+        let modules = read_into(&mut library, &source, module_terms, &Limits::default()).unwrap();
+        assert!(1 < modules.len() && modules.len() < last, "{} modules", modules.len());
+        last = modules.len();
+        assert_eq!(library.digest(0), expected, "{module_terms}");
+        let emitted = write_all(&modules);
+        assert_eq!(shape(&emitted), shape(&source), "{module_terms}");
+        assert_eq!(encode(&read(&emitted).unwrap()), encode(&whole), "{module_terms}");
+    }
+}
+
+#[test]
+fn exports_build_on_what_is_there() {
+    let source = fixture("4.35.0");
+    let limits = Limits::default();
+    let mut whole = Library::new();
+    read_into(&mut whole, &source, usize::MAX, &limits).unwrap();
+
+    // A shorter export is the beginning of a longer one.
+    let at = source.find("{\"thm\"").unwrap();
+    let mut library = Library::new();
+    read_into(&mut library, &source[..at], usize::MAX, &limits).unwrap();
+    let base = library.len();
+    assert!(0 < base && base < whole.len());
+    let added = read_into(&mut library, &source, 100, &limits).unwrap();
+    assert!(added.len() > 1 && added.iter().any(|module| !module.imports().is_empty()));
+    assert_eq!((library.len(), library.digest(0)), (whole.len(), whole.digest(0)));
+
+    let nothing = read_into(&mut library, &source, 100, &limits).unwrap();
+    assert!(nothing.len() == 1 && nothing[0].decls().is_empty());
+    assert_eq!(library.digest(0), whole.digest(0));
+}
+
+/// Terms for `small`: `P`, `P -> P`, the identity on `P` and two proofs of `P`.
+const SMALL: &str = r#"{"in":1,"str":{"pre":0,"str":"P"}}
+{"in":2,"str":{"pre":0,"str":"x"}}
+{"in":3,"str":{"pre":0,"str":"y"}}
+{"in":4,"str":{"pre":0,"str":"p"}}
+{"in":5,"str":{"pre":0,"str":"id"}}
+{"in":6,"str":{"pre":0,"str":"t"}}
+{"in":7,"str":{"pre":0,"str":"new"}}
+{"ie":0,"sort":0}
+{"const":{"name":1,"us":[]},"ie":1}
+{"forallE":{"binderInfo":"default","body":1,"name":2,"type":1},"ie":2}
+{"bvar":0,"ie":3}
+{"ie":4,"lam":{"binderInfo":"default","body":3,"name":2,"type":1}}
+{"ie":5,"lam":{"binderInfo":"implicit","body":3,"name":3,"type":1}}
+{"const":{"name":4,"us":[]},"ie":6}
+{"const":{"name":5,"us":[]},"ie":7}
+{"app":{"arg":6,"fn":7},"ie":8}
+{"const":{"name":6,"us":[]},"ie":9}
+{"const":{"name":7,"us":[]},"ie":10}
+{"app":{"arg":10,"fn":4},"ie":11}
+"#;
+
+fn axiom(name: u32, ty: u32) -> String {
+    format!(r#"{{"axiom":{{"isUnsafe":false,"levelParams":[],"name":{name},"type":{ty}}}}}"#)
+}
+
+fn definition(name: u32, ty: u32, value: u32) -> String {
+    let head = format!(r#""levelParams":[],"name":{name},"safety":"safe","type":{ty}"#);
+    format!(r#"{{"def":{{"all":[{name}],"hints":"abbrev",{head},"value":{value}}}}}"#)
+}
+
+fn theorem(name: u32, ty: u32, value: u32) -> String {
+    let head = format!(r#""all":[{name}],"levelParams":[],"name":{name}"#);
+    format!(r#"{{"thm":{{{head},"type":{ty},"value":{value}}}}}"#)
+}
+
+/// Lean writes some declarations differently from one export to the next. A
+/// base is still good if what others can rely on is the same.
+#[test]
+fn repeated_declarations_must_agree() {
+    let meta = fixture("4.35.0").lines().next().unwrap().to_owned();
+    let small = |decls: &[String]| format!("{meta}\n{SMALL}{}\n", decls.join("\n"));
+    let base = [axiom(1, 0), axiom(4, 1), definition(5, 2, 4), theorem(6, 1, 6)];
+    let limits = Limits::default();
+    let with = |decls: &[String]| {
+        let mut library = Library::new();
+        read_into(&mut library, &small(&base), usize::MAX, &limits).unwrap();
+        let first = library.len();
+        let added = read_into(&mut library, &small(decls), usize::MAX, &limits)?;
+        Ok::<_, ImportError>((library.digest(0), library.digest(first), added))
+    };
+    let user = theorem(7, 1, 9);
+    let (digest, _, added) = with(&[&base[..], std::slice::from_ref(&user)].concat()).unwrap();
+    assert_eq!(added[0].decls().len(), 1);
+
+    // Another binder in `id`, and another proof of `t`. The base's are kept.
+    let other = definition(5, 2, 5);
+    let decls = [base[0].clone(), base[1].clone(), other, theorem(6, 1, 8), user.clone()];
+    assert_eq!(with(&decls).unwrap().0, digest);
+    // The other proof may use what only this export has.
+    let decls = [base[0].clone(), base[1].clone(), axiom(7, 1), theorem(6, 1, 11)];
+    let (_, added, _) = with(&decls).unwrap();
+    assert_eq!(added, with(&[axiom(7, 1)]).unwrap().1);
+
+    let conflict = |decls: &[String], name: &str| match with(decls).unwrap_err().kind {
+        ImportErrorKind::Conflict { constant } => assert_eq!(constant, name),
+        kind => panic!("{kind:?}"),
+    };
+    conflict(&[axiom(1, 1)], "P"); // does not even exist yet
+    conflict(&[axiom(4, 0)], "p"); // another type
+    conflict(&[definition(5, 2, 7)], "id"); // another value
+    conflict(&[definition(5, 2, 10)], "id"); // one that is not in the base
+    conflict(&[theorem(6, 2, 4)], "t"); // another statement
+    conflict(&[axiom(6, 1)], "t"); // not proved
+    conflict(&[definition(6, 1, 6)], "t"); // not a theorem
+    let error = with(&[axiom(4, 1), axiom(4, 1)]).unwrap_err();
+    assert!(
+        matches!(error.kind, ImportErrorKind::Ir(IrError::DuplicateConstant { .. })),
+        "{error}"
+    );
+}
+
+/// A block of which the base has only a part is a conflict.
+#[test]
+fn blocks_are_repeated_as_a_whole() {
+    let source = fixture("4.35.0");
+    let limits = Limits::default();
+    let at = source.find("{\"inductive\"").unwrap();
+    let end = at + source[at..].find('\n').unwrap() + 1;
+    let meta = source.lines().next().unwrap();
+    for name in ["Nat", "Nat.succ", "Nat.rec"] {
+        let mut lines = vec![meta.to_owned()];
+        let mut prefix = 0;
+        for (at, part) in name.split('.').enumerate() {
+            let id = at + 1;
+            lines.push(format!(r#"{{"in":{id},"str":{{"pre":{prefix},"str":"{part}"}}}}"#));
+            prefix = id;
+        }
+        lines.push(r#"{"ie":0,"sort":0}"#.into());
+        lines.push(axiom(prefix as u32, 0));
+        let mut library = Library::new();
+        read_into(&mut library, &(lines.join("\n") + "\n"), 1, &limits).unwrap();
+        let error = read_into(&mut library, &source[..end], 1, &limits).unwrap_err();
+        assert!(matches!(error.kind, ImportErrorKind::Conflict { .. }), "{name}: {error}");
+    }
+}
+
+/// An export whose terms do not fit into the memory that is allowed.
+#[test]
+fn memory_is_limited() {
+    let meta = fixture("4.35.0").lines().next().unwrap().to_owned();
+    let mut source = format!("{meta}\n");
+    source += "{\"ie\":0,\"sort\":0}\n{\"bvar\":0,\"ie\":1}\n{\"in\":1,\"str\":{\"pre\":0,\"str\":\"a\"}}\n";
+    let mut term = 1;
+    for block in 0..200 {
+        let name = block + 2;
+        source += &format!("{{\"in\":{name},\"num\":{{\"i\":{block},\"pre\":1}}}}\n");
+        // Each block refers to one that was written long before.
+        let mut body = 1 + block / 2 * 500;
+        for _ in 0..500 {
+            term += 1;
+            let binder = format!(r#""binderInfo":"default","body":{body},"name":{name},"type":0"#);
+            source += &format!("{{\"forallE\":{{{binder}}},\"ie\":{term}}}\n");
+            body = term;
+        }
+        source += &axiom(name, term);
+        source += "\n";
+    }
+    let read = |memory: u64, module_terms: usize| {
+        let limits = Limits { memory, ..Limits::default() };
+        let mut library = Library::new();
+        let modules = read_into(&mut library, &source, module_terms, &limits)?;
+        Ok::<_, ImportError>((modules.len(), library.digest(0)))
+    };
+    let (one, expected) = read(1 << 30, usize::MAX).unwrap();
+    assert_eq!(one, 1);
+    let (many, digest) = read(8 << 20, 5000).unwrap();
+    assert!(many > 10, "{many}");
+    assert_eq!(digest, expected);
+    for (memory, module_terms) in [(8 << 20, usize::MAX), (1 << 20, 5000), (1, 1)] {
+        let error = read(memory, module_terms).unwrap_err();
+        let limited = |limit| IrError::Limit { what: "memory", limit };
+        let limited =
+            matches!(&error.kind, ImportErrorKind::Ir(found) if *found == limited(memory));
+        assert!(limited, "{error}");
+        assert!(error.line > 1, "{error}");
+    }
+}
+
+#[test]
+fn sources_are_not_mixed() {
+    let [old, new] = ["4.35.0", "4.36.0"].map(|version| read(&fixture(version)).unwrap());
+    let mut emitter = Emitter::new(Vec::new(), &Limits::default());
+    emitter.module(&old).unwrap();
+    let error = emitter.module(&new).unwrap_err();
+    assert!(matches!(error, llvtp4lean::EmitError::MixedSources), "{error}");
 }
 
 #[test]
@@ -122,7 +346,7 @@ fn equal_declarations_have_equal_semantic_digests_across_versions() {
     }
 }
 
-fn import_error(edit: impl FnOnce(&mut Vec<String>)) -> llvtp4lean::ImportError {
+fn import_error(edit: impl FnOnce(&mut Vec<String>)) -> ImportError {
     let mut lines: Vec<String> = fixture("4.37.1").lines().map(str::to_owned).collect();
     edit(&mut lines);
     read(&(lines.join("\n") + "\n")).unwrap_err()

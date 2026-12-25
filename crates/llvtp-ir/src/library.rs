@@ -1,0 +1,234 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::decl::Decl;
+use crate::digest::{Dep, Digest, ModuleDigests, declarations_digest};
+use crate::error::IrError;
+use crate::layout::len32;
+use crate::limits::{Limits, within};
+use crate::module::{DeclKey, Module};
+use crate::term::{DeclId, LinkedId};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Linked {
+    key: DeclKey,
+    interface: Digest,
+    /// Axioms the declaration depends on, in ascending order.
+    axioms: Arc<[LinkedId]>,
+}
+
+/// What is known about the declarations of all modules linked so far.
+///
+/// Terms are not kept, so this grows with the number of constants only. A
+/// module can be dropped once it has been linked.
+#[derive(Debug, Clone, Default)]
+pub struct Library {
+    theory: Option<(String, u32)>,
+    decls: Vec<Linked>,
+    constants: HashMap<Digest, LinkedId>,
+    open: bool,
+    missing: usize,
+}
+
+impl Library {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A library for looking at modules whose imports are not at hand. Missing
+    /// imports are counted instead of refused, and axiom sets are incomplete.
+    /// Never check proofs with it.
+    pub fn open() -> Self {
+        Self { open: true, ..Self::default() }
+    }
+
+    /// Imports that were not found. Always zero unless the library is
+    /// [`open`](Self::open).
+    pub fn missing(&self) -> usize {
+        self.missing
+    }
+
+    /// Number of declarations.
+    pub fn len(&self) -> usize {
+        self.decls.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.decls.is_empty()
+    }
+
+    pub fn constant_count(&self) -> usize {
+        self.constants.len()
+    }
+
+    /// Finds the declaration that introduces a constant, given the digest of
+    /// the constant's name.
+    pub fn find(&self, constant: &Digest) -> Option<LinkedId> {
+        self.constants.get(constant).copied()
+    }
+
+    pub fn key(&self, id: LinkedId) -> &DeclKey {
+        &self.decls[id.index()].key
+    }
+
+    /// See [`ModuleDigests::interface`].
+    pub fn interface(&self, id: LinkedId) -> &Digest {
+        &self.decls[id.index()].interface
+    }
+
+    /// The axioms that `id` depends on, directly or not. An axiom depends on
+    /// itself.
+    pub fn axioms(&self, id: LinkedId) -> &[LinkedId] {
+        &self.decls[id.index()].axioms
+    }
+
+    /// Digest of the declarations from number `from` on, in order. It is the
+    /// module digest that they would have as a single module, however they are
+    /// divided.
+    pub fn digest(&self, from: usize) -> Digest {
+        let (theory, revision) =
+            self.theory.as_ref().map_or(("", 0), |(theory, revision)| (theory, *revision));
+        let closures = self.decls[from..].iter().map(|decl| &decl.key.closure);
+        declarations_digest(theory, revision, closures)
+    }
+
+    /// Approximate memory in use, in bytes.
+    pub fn memory(&self) -> u64 {
+        // A hash table has at least 8 slots for 7 entries.
+        let slot = size_of::<(Digest, LinkedId)>() + 1;
+        let constants = self.constants.capacity() * slot * 8 / 7;
+        (constants + self.decls.capacity() * size_of::<Linked>()) as u64
+    }
+
+    /// Adds a module. Its imports must be declared by modules added before,
+    /// with the digests that the module expects, and its constants must be new.
+    /// Returns the number of its first declaration. On failure nothing changes.
+    pub fn link(
+        &mut self,
+        module: &Module,
+        digests: &ModuleDigests,
+        limits: &Limits,
+    ) -> Result<LinkedId, IrError> {
+        let meta = module.meta();
+        if let Some((theory, revision)) = &self.theory
+            && (*theory != meta.theory || *revision != meta.theory_revision)
+        {
+            return Err(IrError::MixedTheories {
+                expected: format!("{theory} {revision}"),
+                found: format!("{} {}", meta.theory, meta.theory_revision),
+            });
+        }
+        let first = self.decls.len();
+        let count = (self.constants.len() + module.constant_count()) as u64;
+        within("declared constants", count, limits.decls.into())?;
+
+        let mut imports = Vec::with_capacity(module.imports().len());
+        for import in module.imports() {
+            let found = self.find(&import.key.name);
+            for &constant in &import.constants {
+                let wrong = || IrError::ImportMismatch { constant: module.display_name(constant) };
+                if found.is_some_and(|id| *self.key(id) != import.key) {
+                    return Err(wrong());
+                }
+                let declared = self.find(digests.name(constant));
+                if declared != found {
+                    return Err(wrong());
+                }
+                if found.is_none() && !self.open {
+                    let constant = module.display_name(constant);
+                    return Err(IrError::MissingImport { constant });
+                }
+            }
+            imports.push(found);
+        }
+
+        let mut added = Vec::with_capacity(module.constant_count());
+        for id in module.decl_ids() {
+            let linked = LinkedId(len32(first + id.index()));
+            for head in module.decl(id).heads() {
+                let name = *digests.name(head.name);
+                if self.constants.contains_key(&name) {
+                    let constant = module.display_name(head.name);
+                    return Err(IrError::DuplicateConstant { constant });
+                }
+                added.push((name, linked));
+            }
+        }
+        let axioms = self.axiom_sets(module, digests, &imports, limits)?;
+
+        self.theory.get_or_insert_with(|| (meta.theory.clone(), meta.theory_revision));
+        self.missing += imports.iter().filter(|import| import.is_none()).count();
+        self.constants.extend(added);
+        self.decls.extend(module.decl_ids().zip(axioms).map(|(id, axioms)| Linked {
+            key: DeclKey {
+                name: *digests.name(module.decl(id).name()),
+                closure: digests.decl(id).closure,
+                semantic_closure: digests.decl(id).semantic_closure,
+            },
+            interface: *digests.interface(id),
+            axioms,
+        }));
+        Ok(LinkedId(len32(first)))
+    }
+
+    fn axiom_sets(
+        &self,
+        module: &Module,
+        digests: &ModuleDigests,
+        imports: &[Option<LinkedId>],
+        limits: &Limits,
+    ) -> Result<Vec<Arc<[LinkedId]>>, IrError> {
+        let first = self.decls.len();
+        let empty: Arc<[LinkedId]> = Arc::new([]);
+        let mut work = 0u64;
+        let mut out: Vec<Arc<[LinkedId]>> = Vec::with_capacity(module.decls().len());
+        for id in module.decl_ids() {
+            let mut set = Arc::clone(&empty);
+            for dep in digests.deps(id) {
+                let other = match *dep {
+                    Dep::Local(id) => &out[id.index()],
+                    Dep::Import(id) => match imports[id.index()] {
+                        Some(id) => &self.decls[id.index()].axioms,
+                        None => continue,
+                    },
+                };
+                if Arc::ptr_eq(&set, other) || other.is_empty() {
+                    continue;
+                }
+                work += (set.len() + other.len()) as u64;
+                if other.iter().all(|axiom| set.binary_search(axiom).is_ok()) {
+                    continue;
+                }
+                let mut union = [&set[..], &other[..]].concat();
+                union.sort_unstable();
+                union.dedup();
+                // Reuse the dependency's set when it already is the union.
+                set = if union.len() == other.len() { Arc::clone(other) } else { union.into() };
+            }
+            within("closure work", work, limits.closure_work)?;
+            if matches!(module.decl(id), Decl::Axiom { .. }) {
+                // Dependencies come first, so `id` is the largest element.
+                set = [&set[..], &[LinkedId(len32(first + id.index()))]].concat().into();
+            }
+            out.push(set);
+        }
+        Ok(out)
+    }
+
+    /// Forgets all declarations from number `len` on, as if their modules had
+    /// not been linked.
+    pub fn truncate(&mut self, len: usize) {
+        self.decls.truncate(len);
+        self.constants.retain(|_, id| id.index() < len);
+        if len == 0 {
+            self.theory = None;
+        }
+    }
+}
+
+impl LinkedId {
+    /// The number of a declaration of the module whose first one is `self`.
+    pub fn offset(self, id: DeclId) -> Self {
+        Self(self.0 + id.0)
+    }
+}

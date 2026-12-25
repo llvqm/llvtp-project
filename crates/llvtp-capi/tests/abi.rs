@@ -42,6 +42,7 @@ fn c_client_works() {
         .arg(format!("-Wl,-rpath,{}", dir.display()))
         .arg("-o")
         .arg(&program));
+    let scratch = llvtp4lean::TempDir::new().unwrap();
     let fixtures = root().join("../../tests/fixtures");
     let installed = llvtp_kernel::Toolchain::find("4.37.1");
     if std::env::var_os("LLVTP_REQUIRE_TOOLCHAINS").is_some() {
@@ -53,7 +54,8 @@ fn c_client_works() {
     run(Command::new(program)
         .arg(fixtures.join("core-4.37.1.ndjson"))
         .arg(fixtures.join("forged-nat-add.ndjson"))
-        .arg(if installed.is_ok() { "4.37.1" } else { "-" }));
+        .arg(if installed.is_ok() { "4.37.1" } else { "-" })
+        .arg(scratch.path().join("scratch.llvtp")));
 }
 
 #[test]

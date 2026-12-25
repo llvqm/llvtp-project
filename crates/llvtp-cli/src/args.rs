@@ -40,15 +40,23 @@ impl Args {
         Ok(value)
     }
 
-    /// Returns the remaining words, of which there must be exactly `N`.
-    pub fn positional<const N: usize>(self) -> Result<[String; N], Error> {
+    /// Returns the remaining words, of which there must be at least `least`.
+    pub fn files(self, least: usize) -> Result<Vec<String>, Error> {
         let option = self.words.iter().find(|word| word.starts_with('-') && *word != "-");
         if let Some(option) = option {
             return Err(Error::Usage(format!("unknown option {option}")));
         }
         let count = self.words.len();
-        self.words
-            .try_into()
-            .map_err(|_| Error::Usage(format!("expected {N} file names, found {count}")))
+        if count < least {
+            return Err(Error::Usage(format!("expected {least} file names, found {count}")));
+        }
+        Ok(self.words)
+    }
+
+    /// Like [`files`](Self::files) for exactly `N`.
+    pub fn positional<const N: usize>(self) -> Result<[String; N], Error> {
+        self.files(N)?.try_into().map_err(|files: Vec<String>| {
+            Error::Usage(format!("expected {N} file names, found {}", files.len()))
+        })
     }
 }

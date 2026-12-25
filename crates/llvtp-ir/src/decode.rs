@@ -3,15 +3,15 @@ use crate::decl::{
     Constructor, Decl, ExtDecl, Head, Hints, InductiveBlock, InductiveType, QuotKind, Recursor,
     RecursorRule, Safety,
 };
-use crate::digest::sha256;
+use crate::digest::{Digest, sha256};
 use crate::encode::{
     ALIGN, DIGEST_SHA256, ENTRY_LEN, HEADER_LEN, MAGIC, OPTIONAL, OptionalSection, index_entries,
     section,
 };
 use crate::error::IrError;
 use crate::layout::tag;
-use crate::limits::{Limits, within};
-use crate::module::{Meta, Module};
+use crate::limits::{Limits, module_memory, within};
+use crate::module::{DeclKey, Meta, Module};
 use crate::term::{
     BinderInfo, Expr, ExprId, ExtChild, ExtNode, Level, LevelId, Name, NameId, StrId,
 };
@@ -85,6 +85,10 @@ impl<'a> Cursor<'a> {
         std::str::from_utf8(bytes).map_err(|_| self.malformed())
     }
 
+    fn digest(&mut self) -> Result<Digest, IrError> {
+        self.array().map(Digest)
+    }
+
     fn name(&mut self) -> Result<NameId, IrError> {
         self.u32().map(NameId)
     }
@@ -136,15 +140,25 @@ pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Container, IrError> {
     within("container bytes", bytes.len() as u64, limits.container_bytes)?;
     let sections = read_sections(bytes)?;
     let (required, optional) = sections.split_at(section::REQUIRED.len());
-    let [meta, strings, names, levels, exprs, decls, index] = required else {
+    let [meta, strings, names, levels, exprs, decls, index, imports] = required else {
         unreachable!("read_sections returns all required sections");
     };
+
+    let symbols = strings.count.saturating_add(names.count).saturating_add(levels.count);
+    let constants = index.count.saturating_add(imports.count);
+    let memory = module_memory(exprs.count, symbols, constants, bytes.len() as u64);
 
     let mut builder = ModuleBuilder::new(limits.clone());
     let duplicate = |what| IrError::NotCanonical { what };
 
     let mut cursor = strings.cursor("string table");
     within("strings", strings.count, limits.symbols.into())?;
+    within("names", names.count, limits.symbols.into())?;
+    within("levels", levels.count, limits.symbols.into())?;
+    within("terms", exprs.count, limits.exprs.into())?;
+    within("declarations", decls.count, limits.decls.into())?;
+    within("imports", imports.count, limits.decls.into())?;
+    within("memory", memory, limits.memory)?;
     for at in 0..strings.count {
         if u64::from(builder.string(cursor.text()?)?.0) != at {
             return Err(duplicate("duplicate string"));
@@ -153,7 +167,6 @@ pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Container, IrError> {
     cursor.finish()?;
 
     let mut cursor = names.cursor("name table");
-    within("names", names.count, limits.symbols.into())?;
     for at in 1..=names.count {
         let name = read_name(&mut cursor)?;
         if u64::from(builder.name(name)?.0) != at {
@@ -163,7 +176,6 @@ pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Container, IrError> {
     cursor.finish()?;
 
     let mut cursor = levels.cursor("level table");
-    within("levels", levels.count, limits.symbols.into())?;
     for at in 1..=levels.count {
         let level = read_level(&mut cursor)?;
         if u64::from(builder.level(level)?.0) != at {
@@ -173,7 +185,6 @@ pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Container, IrError> {
     cursor.finish()?;
 
     let mut cursor = exprs.cursor("term table");
-    within("terms", exprs.count, limits.exprs.into())?;
     for at in 0..exprs.count {
         if u64::from(read_expr(&mut cursor, &mut builder)?.0) != at {
             return Err(duplicate("duplicate term"));
@@ -181,8 +192,20 @@ pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Container, IrError> {
     }
     cursor.finish()?;
 
+    let mut cursor = imports.cursor("import table");
+    for _ in 0..imports.count {
+        let key = DeclKey {
+            name: cursor.digest()?,
+            closure: cursor.digest()?,
+            semantic_closure: cursor.digest()?,
+        };
+        for constant in cursor.list(limits, Cursor::name)? {
+            builder.import(constant, &key)?;
+        }
+    }
+    cursor.finish()?;
+
     let mut cursor = decls.cursor("declaration table");
-    within("declarations", decls.count, limits.decls.into())?;
     for _ in 0..decls.count {
         let decl = read_decl(&mut cursor, limits)?;
         builder.add_decl(decl)?;
@@ -190,7 +213,7 @@ pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Container, IrError> {
     cursor.finish()?;
 
     let (module, canonical) = builder.finish_canonical(read_meta(meta)?);
-    if !canonical {
+    if !canonical || module.imports.len() as u64 != imports.count {
         return Err(IrError::NotCanonical { what: "table order" });
     }
     check_index(index, &module)?;
@@ -204,10 +227,10 @@ pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Container, IrError> {
     Ok(Container { module, optional })
 }
 
-/// Checks the header and section table, and that the sections tile the file.
-fn read_sections(bytes: &[u8]) -> Result<Vec<Section<'_>>, IrError> {
-    let mut header = Cursor { bytes, at: 0, base: 0, what: "header" };
-    if !bytes.starts_with(&MAGIC) {
+/// Checks the versions in a header and returns the number of sections and the
+/// length of the container.
+fn read_header(header: &mut Cursor<'_>) -> Result<(u32, u64), IrError> {
+    if !header.bytes.starts_with(&MAGIC) {
         return Err(IrError::NotAContainer);
     }
     header.take(MAGIC.len())?;
@@ -232,8 +255,22 @@ fn read_sections(bytes: &[u8]) -> Result<Vec<Section<'_>>, IrError> {
     if reserved != 0 {
         return Err(header.malformed());
     }
-    let count = header.u32()? as usize;
-    let file_len = header.u64()?;
+    Ok((header.u32()?, header.u64()?))
+}
+
+/// The length of the container that starts with these bytes.
+pub(crate) fn container_len(start: &[u8], limits: &Limits) -> Result<u64, IrError> {
+    let (_, len) = read_header(&mut Cursor { bytes: start, at: 0, base: 0, what: "header" })?;
+    within("container bytes", len, limits.container_bytes)?;
+    within("memory", len, limits.memory)?;
+    Ok(len)
+}
+
+/// Checks the header and section table, and that the sections tile the file.
+fn read_sections(bytes: &[u8]) -> Result<Vec<Section<'_>>, IrError> {
+    let mut header = Cursor { bytes, at: 0, base: 0, what: "header" };
+    let (count, file_len) = read_header(&mut header)?;
+    let count = count as usize;
     if file_len != bytes.len() as u64 {
         return Err(IrError::Malformed { what: "file length", offset: bytes.len() as u64 });
     }

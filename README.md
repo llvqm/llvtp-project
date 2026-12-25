@@ -5,9 +5,10 @@ provers, in the way LLVM is a common layer below compilers. Its first goal is a
 **stable ABI for proofs**: a module exported today should stay readable,
 identifiable and checkable when the prover that wrote it has moved on.
 
-Version 0.1 is a draft. It stores Lean 4 exports in a canonical, content-addressed
-container and checks them with existing Lean kernels. It has no type checker of
-its own yet.
+Version 0.2 is a draft. It stores Lean 4 exports in canonical, content-addressed
+modules and checks them with existing Lean kernels. It has no type checker of its
+own yet. All of Lean's `Init`, `Std` and `Lean` libraries can be stored and checked
+within 1 GiB of memory, not counting the checkers.
 
 ```
 Lean 4 export ──> llvtp4lean ──> LLVTP IR ──> .llvtp container
@@ -39,6 +40,9 @@ target/release/llvtp import funext.ndjson -o funext.llvtp
 ```bash
 target/release/llvtp check funext.llvtp --cross-check --require funext
 ```
+
+A library can be spread over several files. See
+[how libraries build on each other](docs/lean4-profile.md#libraries-that-build-on-each-other).
 
 `llvtp help` lists all commands. Programs can use the C interface in
 [llvtp.h](crates/llvtp-capi/include/llvtp.h).

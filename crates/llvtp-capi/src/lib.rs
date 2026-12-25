@@ -8,14 +8,16 @@
 //! handle is not used by two threads at once.
 #![allow(clippy::missing_safety_doc)]
 
+use std::fs::File;
+use std::io::{BufReader, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::time::Duration;
 
-use llvtp_ir::{IrError, Limits, encode};
+use llvtp_ir::{IrError, Meta};
 use llvtp_kernel::{
-    Backend, Capabilities, CheckOptions, EnvError, Environment, LeanChecker, Nanoda, Outcome,
-    Report, Toolchain,
+    Backend, Backends, Capabilities, CheckOptions, EnvError, Environment, LeanChecker, LoadError,
+    LoadOptions, Nanoda, Outcome, Output, Report, Toolchain,
 };
 use llvtp_theory::{AuditOptions, Manifest, PermittedAxiom};
 use llvtp4lean::{EmitError, ImportErrorKind};
@@ -43,6 +45,7 @@ statuses! {
     E_THEORY = 7;
     E_IO = 8;
     E_UNAVAILABLE = 9;
+    E_LINK = 10;
     E_REJECTED = 16;
     E_REFUSED = 17;
     E_UNSUPPORTED = 18;
@@ -104,6 +107,12 @@ pub struct EnvOptions {
     reserved: u32,
     max_container_bytes: u64,
     max_terms: u64,
+    max_memory: u64,
+}
+
+impl EnvOptions {
+    /// Size of the struct in ABI 0.1.
+    const FIRST_SIZE: usize = 24;
 }
 
 #[repr(C)]
@@ -126,6 +135,10 @@ pub struct CheckOptionsV1 {
     required: *const Str,
     required_count: usize,
     timeout_ms: u64,
+}
+
+impl CheckOptionsV1 {
+    const FIRST_SIZE: usize = size_of::<Self>();
 }
 
 /// A failure with an optional message for the environment.
@@ -204,8 +217,11 @@ unsafe fn text<'a>(string: Str) -> Result<&'a str, Status> {
     std::str::from_utf8(bytes).map_err(|_| E_ARGUMENT)
 }
 
-/// Reads a versioned option struct, or `None` for null.
-unsafe fn options<T: Copy>(ptr: *const T) -> Result<Option<T>, Status> {
+/// Reads a versioned option struct, or `None` for null. Its first version had
+/// `first_size` bytes; what the caller's version lacks is read as zero.
+///
+/// `T` must be plain data for which any bytes are valid, without padding.
+unsafe fn options<T: Copy>(ptr: *const T, first_size: usize) -> Result<Option<T>, Status> {
     if ptr.is_null() {
         return Ok(None);
     }
@@ -215,17 +231,22 @@ unsafe fn options<T: Copy>(ptr: *const T) -> Result<Option<T>, Status> {
     // SAFETY: not null and aligned; every option struct starts with a `u32`
     // that holds its size.
     let size = unsafe { ptr.cast::<u32>().read() } as usize;
-    if !(size_of::<T>()..=MAX_STRUCT_SIZE).contains(&size) {
+    if !(first_size..=MAX_STRUCT_SIZE).contains(&size) {
         return Err(E_ARGUMENT);
     }
     // SAFETY: the caller guarantees `size` readable bytes.
     let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), size) };
-    if bytes[size_of::<T>()..].iter().any(|&byte| byte != 0) {
+    let known = &bytes[..size.min(size_of::<T>())];
+    if bytes[known.len()..].iter().any(|&byte| byte != 0) {
         return Err(E_ARGUMENT);
     }
-    // SAFETY: `size` is at least the size of `T`, which is plain data for
-    // which any bytes are valid.
-    Ok(Some(unsafe { ptr.read() }))
+    let mut value = std::mem::MaybeUninit::<T>::zeroed();
+    // SAFETY: `known` is not longer than `T`, and both do not overlap. Every
+    // byte of the result is initialised, and any bytes are valid.
+    Ok(Some(unsafe {
+        ptr::copy_nonoverlapping(known.as_ptr(), value.as_mut_ptr().cast(), known.len());
+        value.assume_init()
+    }))
 }
 
 fn ir_status(error: &IrError) -> Status {
@@ -233,23 +254,46 @@ fn ir_status(error: &IrError) -> Status {
         IrError::Limit { .. } => E_LIMIT,
         IrError::DigestMismatch { .. } => E_DIGEST,
         IrError::UnsupportedVersion { .. } | IrError::UnknownSection { .. } => E_VERSION,
+        IrError::MissingImport { .. }
+        | IrError::ImportMismatch { .. }
+        | IrError::DuplicateConstant { .. }
+        | IrError::MixedTheories { .. } => E_LINK,
         _ => E_FORMAT,
+    }
+}
+
+fn load_status(error: &LoadError) -> Status {
+    match error.cause() {
+        LoadError::Io(_) => E_IO,
+        LoadError::Ir(error) => ir_status(error),
+        LoadError::Import(error) => match &error.kind {
+            ImportErrorKind::Io(_) => E_IO,
+            ImportErrorKind::LineTooLong => E_LIMIT,
+            ImportErrorKind::UnsupportedFormat { .. } => E_VERSION,
+            ImportErrorKind::UnknownProducer { .. } => E_THEORY,
+            ImportErrorKind::Conflict { .. } => E_LINK,
+            ImportErrorKind::Ir(error) => ir_status(error),
+            _ => E_FORMAT,
+        },
+        LoadError::Nothing => E_FORMAT,
+        _ => E_INTERNAL,
+    }
+}
+
+impl From<LoadError> for Failure {
+    fn from(error: LoadError) -> Self {
+        Self::new(load_status(&error), error)
     }
 }
 
 impl From<EnvError> for Failure {
     fn from(error: EnvError) -> Self {
         let status = match &error {
-            EnvError::AlreadyLoaded | EnvError::NothingLoaded => E_STATE,
-            EnvError::Ir(error) => ir_status(error),
-            EnvError::Import(error) => match &error.kind {
-                ImportErrorKind::Io(_) => E_IO,
-                ImportErrorKind::LineTooLong => E_LIMIT,
-                ImportErrorKind::UnsupportedFormat { .. } => E_VERSION,
-                ImportErrorKind::UnknownProducer { .. } => E_THEORY,
-                ImportErrorKind::Ir(error) => ir_status(error),
-                _ => E_FORMAT,
-            },
+            EnvError::NothingLoaded => E_STATE,
+            EnvError::Load(error) => load_status(error),
+            EnvError::Emit(EmitError::Io(_)) => E_IO,
+            EnvError::Emit(EmitError::TooLarge) => E_LIMIT,
+            EnvError::Emit(_) => E_THEORY,
             _ => E_INTERNAL,
         };
         Self::new(status, error)
@@ -313,8 +357,10 @@ pub unsafe extern "C" fn llvtp_env_create_v1(
 ) -> Status {
     guard(|| {
         // SAFETY: the caller passes null or valid pointers.
-        let (result, opts) = unsafe { (out(result, ptr::null_mut())?, options(opts)?) };
-        let mut limits = Limits::default();
+        let (result, opts) =
+            unsafe { (out(result, ptr::null_mut())?, options(opts, EnvOptions::FIRST_SIZE)?) };
+        let mut load = LoadOptions::default();
+        let limits = &mut load.limits;
         if let Some(opts) = opts {
             if opts.reserved != 0 {
                 return Err(E_ARGUMENT);
@@ -325,8 +371,11 @@ pub unsafe extern "C" fn llvtp_env_create_v1(
             if opts.max_terms != 0 {
                 limits.exprs = opts.max_terms.try_into().map_err(|_| E_ARGUMENT)?;
             }
+            if opts.max_memory != 0 {
+                limits.memory = opts.max_memory;
+            }
         }
-        let environment = Environment::new(Manifest::lean4(), limits);
+        let environment = Environment::new(Manifest::lean4(), load);
         *result = Box::into_raw(Box::new(Env { environment, diagnostics: Vec::new() }));
         Ok(())
     })
@@ -354,12 +403,40 @@ pub unsafe extern "C" fn llvtp_env_import_v1(
     let import = |environment: &mut Environment| {
         // SAFETY: the caller passes null or `len` readable bytes.
         let data = unsafe { slice(data, len) }?;
-        match format {
-            FORMAT_CONTAINER => environment.load_container(data)?,
-            FORMAT_LEAN4_EXPORT => environment.load_lean_export(data)?,
-            _ => return Err(Failure::new(E_ARGUMENT, format!("unknown format {format}"))),
-        };
-        Ok(())
+        import_from(environment, format, data)
+    };
+    // SAFETY: the caller passes null or a live handle.
+    unsafe { guard_env(env, import) }
+}
+
+fn import_from(
+    environment: &mut Environment,
+    format: u32,
+    input: impl std::io::BufRead,
+) -> Result<(), Failure> {
+    match format {
+        FORMAT_CONTAINER => environment.load_containers(input)?,
+        FORMAT_LEAN4_EXPORT => environment.load_lean_export(input)?,
+        _ => return Err(unknown_format(format)),
+    }
+    Ok(())
+}
+
+fn unknown_format(format: u32) -> Failure {
+    Failure::new(E_ARGUMENT, format!("unknown format {format}"))
+}
+
+fn io_failure(path: &str) -> impl Fn(std::io::Error) -> Failure {
+    move |error| Failure::new(E_IO, format!("{path}: {error}"))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn llvtp_env_import_file_v1(env: *mut Env, format: u32, path: Str) -> Status {
+    let import = |environment: &mut Environment| {
+        // SAFETY: the caller passes a valid string.
+        let path = unsafe { text(path) }?;
+        let file = File::open(path).map_err(io_failure(path))?;
+        import_from(environment, format, BufReader::with_capacity(1 << 20, file))
     };
     // SAFETY: the caller passes null or a live handle.
     unsafe { guard_env(env, import) }
@@ -397,23 +474,34 @@ pub unsafe extern "C" fn llvtp_export_v1(env: *mut Env, format: u32, result: *mu
         Err(status) => return status,
     };
     let export = |environment: &mut Environment| {
-        let module = &environment.loaded()?.module;
-        let bytes = match format {
-            FORMAT_CONTAINER => encode(module),
-            FORMAT_LEAN4_EXPORT => {
-                let mut bytes = Vec::new();
-                llvtp4lean::emit(module, &mut bytes).map_err(|error| {
-                    let foreign = !matches!(error, EmitError::Io(_));
-                    Failure::new(if foreign { E_THEORY } else { E_IO }, error)
-                })?;
-                bytes
-            }
-            _ => return Err(Failure::new(E_ARGUMENT, format!("unknown format {format}"))),
-        };
+        let mut bytes = Vec::new();
+        export_to(environment, format, &mut bytes)?;
         // `llvtp_buf_free_v1` rebuilds this box from pointer and length.
         let bytes = Box::leak(bytes.into_boxed_slice());
         *result = Buf { len: bytes.len(), ptr: bytes.as_mut_ptr() };
         Ok(())
+    };
+    // SAFETY: the caller passes null or a live handle.
+    unsafe { guard_env(env, export) }
+}
+
+fn export_to(environment: &Environment, format: u32, out: &mut impl Write) -> Result<(), Failure> {
+    match format {
+        FORMAT_CONTAINER => environment.write_containers(out)?,
+        FORMAT_LEAN4_EXPORT => environment.write_lean_export(out)?,
+        _ => return Err(unknown_format(format)),
+    }
+    Ok(())
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn llvtp_export_file_v1(env: *mut Env, format: u32, path: Str) -> Status {
+    let export = |environment: &mut Environment| {
+        // SAFETY: the caller passes a valid string.
+        let path = unsafe { text(path) }?;
+        let mut file = Output::create(path).map_err(io_failure(path))?;
+        export_to(environment, format, &mut file)?;
+        file.finish().map_err(io_failure(path))
     };
     // SAFETY: the caller passes null or a live handle.
     unsafe { guard_env(env, export) }
@@ -473,7 +561,7 @@ pub unsafe extern "C" fn llvtp_check_v1(
     let mut outcome = OK;
     let check = |environment: &mut Environment| {
         // SAFETY: the caller passes null or a valid struct.
-        let opts = unsafe { options(opts) }?;
+        let opts = unsafe { options(opts, CheckOptionsV1::FIRST_SIZE) }?;
         let opts = opts.unwrap_or(CheckOptionsV1 {
             struct_size: 0,
             flags: 0,
@@ -495,27 +583,28 @@ pub unsafe extern "C" fn llvtp_check_v1(
         // SAFETY: as above.
         let options = unsafe { check_options(environment, &opts) }?;
 
-        let produced_by = &environment.loaded()?.module.meta().producer_version;
-        let spec = if spec.is_empty() { produced_by } else { spec };
-        let unavailable = |error| Failure::new(E_UNAVAILABLE, error);
-        let toolchain = Toolchain::find(spec).map_err(unavailable)?;
         let default = [Str::of("leanchecker")];
-        let mut backends: Vec<Box<dyn Backend>> = Vec::new();
-        for &name in if names.is_empty() { &default[..] } else { names } {
-            // SAFETY: as above.
-            backends.push(match unsafe { text(name) }? {
-                "leanchecker" => {
-                    Box::new(LeanChecker::new(toolchain.clone()).map_err(unavailable)?)
-                }
-                "nanoda" => Box::new(Nanoda::new(toolchain.clone()).map_err(unavailable)?),
-                other => {
-                    let message = format!("unknown checker {other}");
-                    return Err(Failure::new(E_UNAVAILABLE, message));
-                }
-            });
-        }
-        let backends: Vec<&dyn Backend> = backends.iter().map(AsRef::as_ref).collect();
-        let report = environment.check(&backends, &options)?;
+        let names = if names.is_empty() { &default[..] } else { names };
+        let backends = |meta: &Meta| -> Result<Backends<'_>, Failure> {
+            let spec = if spec.is_empty() { &meta.producer_version } else { spec };
+            let unavailable = |error| Failure::new(E_UNAVAILABLE, error);
+            let toolchain = Toolchain::find(spec).map_err(unavailable)?;
+            let start = |&name: &Str| -> Result<Box<dyn Backend>, Failure> {
+                // SAFETY: as above.
+                Ok(match unsafe { text(name) }? {
+                    "leanchecker" => {
+                        Box::new(LeanChecker::new(toolchain.clone()).map_err(unavailable)?)
+                    }
+                    "nanoda" => Box::new(Nanoda::new(toolchain.clone()).map_err(unavailable)?),
+                    other => {
+                        let message = format!("unknown checker {other}");
+                        return Err(Failure::new(E_UNAVAILABLE, message));
+                    }
+                })
+            };
+            names.iter().map(start).collect()
+        };
+        let report = environment.check_with(backends, &options)?;
         outcome = outcome_status(report.outcome);
         let certificate = report.certificate.as_ref().map(ToString::to_string);
         *result = Box::into_raw(Box::new(CheckReport { outcome, report, certificate }));

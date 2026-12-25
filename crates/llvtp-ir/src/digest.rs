@@ -1,14 +1,14 @@
 use std::fmt;
 use std::str::FromStr;
-use std::sync::Arc;
 
 use sha2::{Digest as _, Sha256};
 
+use crate::decl::Decl;
 use crate::error::IrError;
 use crate::layout::{self, Sink};
 use crate::limits::{Limits, within};
 use crate::module::Module;
-use crate::term::{DeclId, Expr, ExprId, LevelId, NameId, StrId};
+use crate::term::{DeclId, Expr, ExprId, ImportId, LevelId, Name, NameId, StrId};
 
 /// A SHA-256 digest. Its text form is `sha256:` followed by 64 hex digits.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -48,6 +48,38 @@ impl FromStr for Digest {
     }
 }
 
+impl Digest {
+    /// Digest of the anonymous name, the root of all others.
+    pub fn anonymous() -> Self {
+        let mut buffer = Vec::new();
+        begin(&mut buffer, Domain::Name);
+        sha256(&buffer)
+    }
+
+    /// Digest of the name with prefix `self` and a string as last component.
+    pub fn child(self, part: &str) -> Self {
+        let mut buffer = self.name_with(layout::tag::NAME_STR);
+        buffer.extend_from_slice(&(part.len() as u64).to_le_bytes());
+        buffer.extend_from_slice(part.as_bytes());
+        sha256(&buffer)
+    }
+
+    /// Digest of the name with prefix `self` and a number as last component.
+    pub fn numbered_child(self, part: u64) -> Self {
+        let mut buffer = self.name_with(layout::tag::NAME_NUM);
+        buffer.extend_from_slice(&part.to_le_bytes());
+        sha256(&buffer)
+    }
+
+    fn name_with(self, tag: u8) -> Vec<u8> {
+        let mut buffer = Vec::with_capacity(96);
+        begin(&mut buffer, Domain::Name);
+        buffer.push(tag);
+        buffer.extend_from_slice(&self.0);
+        buffer
+    }
+}
+
 pub fn sha256(bytes: &[u8]) -> Digest {
     Digest(Sha256::digest(bytes).into())
 }
@@ -66,6 +98,7 @@ enum Domain {
     Closure = 7,
     SemanticClosure = 8,
     Module = 9,
+    Statement = 10,
 }
 
 /// Preimages start with `LV`, the digest scheme version and the domain.
@@ -134,12 +167,23 @@ pub struct DeclDigests {
     pub semantic_closure: Digest,
 }
 
+/// Something a declaration mentions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Dep {
+    Local(DeclId),
+    Import(ImportId),
+}
+
 /// Content digests and dependencies of a module.
+///
+/// For a module with imports they rest on the digests it states for them, and
+/// mean something only once [`crate::Library::link`] has confirmed those.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModuleDigests {
+    names: Vec<Digest>,
     decls: Vec<DeclDigests>,
-    deps: Vec<Box<[DeclId]>>,
-    axioms: Vec<Arc<[DeclId]>>,
+    interfaces: Vec<Digest>,
+    deps: Vec<Box<[Dep]>>,
     module: Digest,
 }
 
@@ -147,26 +191,17 @@ impl ModuleDigests {
     pub fn compute(module: &Module, limits: &Limits) -> Result<Self, IrError> {
         let (names, levels) = symbol_digests(module);
         let (exact, semantic, deps) = std::thread::scope(|scope| {
-            let exact = scope.spawn(|| decl_digests::<false>(module, &names, &levels));
+            let exact = scope.spawn(|| decl_digests::<false>(module, &names, &levels).0);
             let semantic = scope.spawn(|| decl_digests::<true>(module, &names, &levels));
             let deps = dependencies(module, limits);
             let join = "digest computation does not panic";
             (exact.join().expect(join), semantic.join().expect(join), deps)
         });
-        let deps = deps?;
+        let ((semantic, interfaces), deps) = (semantic, deps?);
         let closure = closures(Domain::Closure, module, &names, &exact, &deps);
         let semantic_closure = closures(Domain::SemanticClosure, module, &names, &semantic, &deps);
-        let axioms = axiom_sets(module, &deps, limits)?;
-
-        let mut buffer = Vec::new();
-        begin(&mut buffer, Domain::Module);
-        let theory = &module.meta.theory;
-        buffer.extend_from_slice(&(theory.len() as u64).to_le_bytes());
-        buffer.extend_from_slice(theory.as_bytes());
-        buffer.extend_from_slice(&module.meta.theory_revision.to_le_bytes());
-        buffer.extend_from_slice(&layout::len32(closure.len()).to_le_bytes());
-        closure.iter().for_each(|digest| buffer.extend_from_slice(&digest.0));
-
+        let meta = &module.meta;
+        let digest = declarations_digest(&meta.theory, meta.theory_revision, closure.iter());
         let decls = (0..closure.len())
             .map(|at| DeclDigests {
                 exact: exact[at],
@@ -175,23 +210,29 @@ impl ModuleDigests {
                 semantic_closure: semantic_closure[at],
             })
             .collect();
-        Ok(Self { decls, deps, axioms, module: sha256(&buffer) })
+        Ok(Self { names, decls, interfaces, deps, module: digest })
     }
 
     pub fn decl(&self, id: DeclId) -> &DeclDigests {
         &self.decls[id.index()]
     }
 
-    /// The declarations that `id` mentions directly, in module order. A
-    /// recursive declaration is not listed as depending on itself.
-    pub fn deps(&self, id: DeclId) -> &[DeclId] {
-        &self.deps[id.index()]
+    pub fn name(&self, id: NameId) -> &Digest {
+        &self.names[id.index()]
     }
 
-    /// The axioms that `id` depends on, directly or not. An axiom depends on
-    /// itself.
-    pub fn axioms(&self, id: DeclId) -> &[DeclId] {
-        &self.axioms[id.index()]
+    /// What other declarations can rely on: the statement of a theorem, and all
+    /// of any other declaration, as in the `semantic` digest. If two libraries
+    /// agree on this for a declaration and everything before it, either one's
+    /// can stand in for the other's.
+    pub fn interface(&self, id: DeclId) -> &Digest {
+        &self.interfaces[id.index()]
+    }
+
+    /// The declarations that `id` mentions directly, sorted. A recursive
+    /// declaration is not listed as depending on itself.
+    pub fn deps(&self, id: DeclId) -> &[Dep] {
+        &self.deps[id.index()]
     }
 
     /// Digest of the theory, its revision and all declarations in order. It
@@ -201,16 +242,31 @@ impl ModuleDigests {
     }
 }
 
+/// See [`ModuleDigests::module`].
+pub(crate) fn declarations_digest<'a>(
+    theory: &str,
+    revision: u32,
+    closures: impl ExactSizeIterator<Item = &'a Digest>,
+) -> Digest {
+    let mut buffer = Vec::with_capacity(64 + 32 * closures.len());
+    begin(&mut buffer, Domain::Module);
+    buffer.extend_from_slice(&(theory.len() as u64).to_le_bytes());
+    buffer.extend_from_slice(theory.as_bytes());
+    buffer.extend_from_slice(&revision.to_le_bytes());
+    buffer.extend_from_slice(&layout::len32(closures.len()).to_le_bytes());
+    closures.for_each(|digest| buffer.extend_from_slice(&digest.0));
+    sha256(&buffer)
+}
+
 fn symbol_digests(module: &Module) -> (Vec<Digest>, Vec<Digest>) {
     let mut buffer = Vec::new();
-    let mut names = Vec::with_capacity(module.names().len());
-    for (at, &name) in module.names().iter().enumerate() {
-        begin(&mut buffer, Domain::Name);
-        if at > 0 {
-            let tables = Tabled { module, names: &names, levels: &[], exprs: &[] };
-            layout::name(&mut Hasher::<false> { tables, buffer: &mut buffer }, name);
-        }
-        names.push(sha256(&buffer));
+    let mut names: Vec<Digest> = Vec::with_capacity(module.names().len());
+    for &name in module.names() {
+        names.push(match name {
+            Name::Anonymous => Digest::anonymous(),
+            Name::Str(prefix, part) => names[prefix.index()].child(module.string(part)),
+            Name::Num(prefix, part) => names[prefix.index()].numbered_child(part),
+        });
     }
     let mut levels = Vec::with_capacity(module.levels().len());
     for (at, &level) in module.levels().iter().enumerate() {
@@ -224,11 +280,13 @@ fn symbol_digests(module: &Module) -> (Vec<Digest>, Vec<Digest>) {
     (names, levels)
 }
 
+/// Returns digests of the declarations and of their interfaces. The latter are
+/// meaningful only if `SEMANTIC`.
 fn decl_digests<const SEMANTIC: bool>(
     module: &Module,
     names: &[Digest],
     levels: &[Digest],
-) -> Vec<Digest> {
+) -> (Vec<Digest>, Vec<Digest>) {
     let (expr_domain, decl_domain) = if SEMANTIC {
         (Domain::ExprSemantic, Domain::DeclSemantic)
     } else {
@@ -242,17 +300,30 @@ fn decl_digests<const SEMANTIC: bool>(
         layout::expr(&mut Hasher::<SEMANTIC> { tables, buffer: &mut buffer }, &module.tables, expr);
         exprs.push(sha256(&buffer));
     }
+    let mut digest = |domain: Domain, decl: &Decl| {
+        begin(&mut buffer, domain);
+        let tables = Tabled { module, names, levels, exprs: &exprs };
+        layout::decl(&mut Hasher::<SEMANTIC> { tables, buffer: &mut buffer }, decl);
+        sha256(&buffer)
+    };
     (module.decls().iter())
         .map(|decl| {
-            begin(&mut buffer, decl_domain);
-            let tables = Tabled { module, names, levels, exprs: &exprs };
-            layout::decl(&mut Hasher::<SEMANTIC> { tables, buffer: &mut buffer }, decl);
-            sha256(&buffer)
+            let own = digest(decl_domain, decl);
+            let interface = match decl {
+                // The statement takes the place of the proof.
+                Decl::Theorem { head, .. } if SEMANTIC => {
+                    let (head, value) = (head.clone(), head.ty);
+                    let statement = Decl::Theorem { head, value, all: Box::new([]) };
+                    digest(Domain::Statement, &statement)
+                }
+                _ => own,
+            };
+            (own, interface)
         })
-        .collect()
+        .unzip()
 }
 
-fn dependencies(module: &Module, limits: &Limits) -> Result<Vec<Box<[DeclId]>>, IrError> {
+fn dependencies(module: &Module, limits: &Limits) -> Result<Vec<Box<[Dep]>>, IrError> {
     let mut work = 0u64;
     let mut seen = vec![u32::MAX; module.exprs().len()];
     let mut stack = Vec::new();
@@ -267,9 +338,10 @@ fn dependencies(module: &Module, limits: &Limits) -> Result<Vec<Box<[DeclId]>>, 
             work += 1;
             let expr = module.expr(expr);
             if let Expr::Const(name, _) | Expr::Proj { type_name: name, .. } = expr {
-                let dep = module.constants[&name];
-                if dep != id {
-                    deps.push(dep);
+                match module.constants.get(&name) {
+                    Some(&dep) if dep == id => {}
+                    Some(&dep) => deps.push(Dep::Local(dep)),
+                    None => deps.push(Dep::Import(module.imported[&name])),
                 }
             }
             module.tables.for_each_child(expr, |child| {
@@ -293,13 +365,20 @@ fn closures(
     module: &Module,
     names: &[Digest],
     own: &[Digest],
-    deps: &[Box<[DeclId]>],
+    deps: &[Box<[Dep]>],
 ) -> Vec<Digest> {
+    let semantic = matches!(domain, Domain::SemanticClosure);
     let mut out: Vec<Digest> = Vec::with_capacity(own.len());
     let mut buffer = Vec::new();
     for (own, deps) in own.iter().zip(deps) {
         let mut entries: Vec<(Digest, Digest)> = (deps.iter())
-            .map(|dep| (names[module.decl(*dep).name().index()], out[dep.index()]))
+            .map(|dep| match *dep {
+                Dep::Local(dep) => (names[module.decl(dep).name().index()], out[dep.index()]),
+                Dep::Import(dep) => {
+                    let key = &module.import(dep).key;
+                    (key.name, if semantic { key.semantic_closure } else { key.closure })
+                }
+            })
             .collect();
         entries.sort_unstable();
         begin(&mut buffer, domain);
@@ -312,39 +391,4 @@ fn closures(
         out.push(sha256(&buffer));
     }
     out
-}
-
-fn axiom_sets(
-    module: &Module,
-    deps: &[Box<[DeclId]>],
-    limits: &Limits,
-) -> Result<Vec<Arc<[DeclId]>>, IrError> {
-    let empty: Arc<[DeclId]> = Arc::new([]);
-    let mut work = 0u64;
-    let mut out: Vec<Arc<[DeclId]>> = Vec::with_capacity(deps.len());
-    for (id, deps) in module.decl_ids().zip(deps) {
-        let mut set = Arc::clone(&empty);
-        for dep in deps {
-            let other = &out[dep.index()];
-            if Arc::ptr_eq(&set, other) || other.is_empty() {
-                continue;
-            }
-            work += (set.len() + other.len()) as u64;
-            if other.iter().all(|axiom| set.binary_search(axiom).is_ok()) {
-                continue;
-            }
-            let mut union = [&set[..], &other[..]].concat();
-            union.sort_unstable();
-            union.dedup();
-            // Reuse the dependency's set when it already is the union.
-            set = if union.len() == other.len() { Arc::clone(other) } else { union.into() };
-        }
-        within("closure work", work, limits.closure_work)?;
-        if matches!(module.decl(id), crate::Decl::Axiom { .. }) {
-            // Dependencies come first, so `id` is the largest element.
-            set = [&set[..], &[id]].concat().into();
-        }
-        out.push(set);
-    }
-    Ok(out)
 }

@@ -32,16 +32,17 @@ is built into the library.
 ## Audit
 
 The audit runs before any checker and looks for what checkers do not notice. It
-refuses a module that
+refuses a library if a module in it
 
 - has another theory, an unknown revision or a producer that does not fit it,
-- is empty,
 - uses node kinds the theory does not have,
 - contains unsafe or partial declarations,
 - declares a built-in constant that does not match its pin,
-- declares a permitted axiom with an unexpected statement,
-- has a declaration that depends on an axiom that is not permitted, or
-- lacks a required constant.
+- declares a permitted axiom with an unexpected statement, or
+- has a declaration that depends, through whatever modules, on an axiom that is not
+  permitted,
+
+or if the library as a whole is empty or lacks a required constant.
 
 ### Pins
 

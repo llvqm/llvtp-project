@@ -1,12 +1,12 @@
 # Proof ABI
 
-Draft: container ABI 0.1, IR 1.0. While the ABI's major version is 0, readers
+Draft: container ABI 0.2, IR 1.0. While the ABI's major version is 0, readers
 require the exact version.
 
 ## IR
 
-A module has metadata, tables of strings, names, levels and terms, and a list of
-declarations.
+A module has metadata, tables of strings, names, levels and terms, a list of
+[imports](#imports) and a list of declarations.
 
 | Name | Level | Term | Declaration |
 |---|---|---|---|
@@ -24,10 +24,9 @@ Rules for every module:
 - An entry refers only to earlier entries, so there are no cycles.
 - Equal entries are stored once.
 - Types and values are closed. There are no free variables or metavariables.
-- A constant is declared before it is used. Only inductive blocks, extensions
+- A constant is imported, or declared before it is used. Only inductive blocks, extensions
   and declarations marked unsafe may mention themselves.
-- No constant is declared twice.
-- Modules are self-contained; there are no imports yet.
+- No constant is declared twice, or both declared and imported.
 
 Universe parameters are not checked for being declared. That is part of type
 checking.
@@ -36,8 +35,50 @@ checking.
 
 Tables are ordered by first use: declarations are visited in order, their fields
 in the order given below, and each entry comes after the entries it refers to.
-Unused entries are dropped. Equal modules therefore have equal bytes, and a
-reader rejects a container whose tables are in any other order.
+Unused entries are dropped, and so are imports that no term uses. Equal modules
+therefore have equal bytes, and a reader rejects a container whose tables are in
+any other order.
+
+## Imports
+
+A module can use declarations of other modules. It names them by content, not by
+file: an import consists of
+
+- the digest of the declaration's name (for an inductive block, of its first
+  type),
+- its closure digest and semantic closure digest, and
+- the constants of that declaration that the module uses.
+
+Constants are in ascending order within an import, and imports are in ascending
+order of their first constant.
+
+**Linking** means reading modules in order while keeping the names, digests and
+axioms of all declarations so far. It fails if
+
+- an import is not declared by an earlier module,
+- the declaration there has another digest, or does not introduce the constant,
+- a constant is declared twice, or
+- the theory or its revision changes.
+
+A module therefore works only with what it was made for. Its own digests rest on
+those it states for its imports, so they mean something only after linking.
+
+## Libraries
+
+A library is a sequence of modules that link. A file holds one or more containers,
+one directly after the other, so linking files is as simple as concatenating them:
+
+```bash
+cat Init.llvtp Std.llvtp > both.llvtp
+```
+
+How declarations are divided into modules has no influence on any digest. The
+digest of a library is the module digest that its declarations would have as one
+module. A certificate for it holds for every other division.
+
+Containers have no field for how many follow. A file that was cut off exactly
+between two of them is a valid, shorter library with another digest. To notice
+that, compare the digest or name the constants you need with `--require`.
 
 ## Digests
 
@@ -54,6 +95,7 @@ The digests of the anonymous name and of level zero cover only the prefix.
 | 4, 6 | term, declaration: *semantic* |
 | 7, 8 | *closure*, *semantic closure* |
 | 9 | module |
+| 10 | statement (not stored) |
 
 - **Semantic** digests leave out binder names, binder info, the `nondep` flag,
   unfolding hints and the `all` lists. Universe parameters keep their names.
@@ -61,13 +103,21 @@ The digests of the anonymous name and of level zero cover only the prefix.
   dependencies (`u32`) and, for each, the digest of its name and its own closure
   digest, sorted. The closure is over exact digests, the semantic closure over
   semantic ones. A dependency on any constant of an inductive block is a
-  dependency on the block, named after its first type.
+  dependency on the block, named after its first type. For an imported
+  declaration, the name and closure digest are those that the import states.
 - The **module** digest covers the theory name (`u64` length and bytes), the
   revision (`u32`), the number of declarations (`u32`) and their closure digests
   in order. It does not cover who produced the module.
 
 Two constants with the same semantic closure digest have the same meaning, down
 to every definition they rest on. Use it to pin a statement.
+
+Exact digests depend on binder names, and those are not always the author's. See
+[what varies between exports](lean4-profile.md#what-varies-between-exports).
+
+The statement digest of a theorem is its semantic digest with the type in place of
+the value. It is never stored and serves to
+[compare exports](lean4-profile.md#what-varies-between-exports).
 
 ## Container
 
@@ -96,9 +146,10 @@ content. Sections follow without gaps, each padded with zeros to 8 bytes.
 | 4 | levels, without zero, which has index 0 |
 | 5 | terms, from index 0 |
 | 6 | declarations |
-| 7 | constant index: name and declaration (`u32` each), sorted by name |
+| 7 | constant index: name and declaration (`u32` each), sorted by name; without imported constants |
+| 8 | imports |
 
-All seven are required, in this order. Kinds with the highest bit set are
+All eight are required, in this order. Kinds with the highest bit set are
 optional, come last and are ignored by readers that do not know them.
 `0x80000001` is reserved for certificates. Optional sections are protected by
 their digest but are not part of the module digest.
@@ -141,6 +192,9 @@ elements. Every entry except strings starts with a tag (`u8`).
 | inductive block | 6: types, constructors, recursors |
 | extension | 127: tag, head, terms, payload |
 
+An import has no tag: name digest, closure digest and semantic closure digest (32
+bytes each), then the list of constant names.
+
 - Binder info: 0 default, 1 implicit, 2 strict implicit, 3 instance implicit.
 - Hint: 0 opaque, 1 abbreviation, 2 regular followed by the height.
 - Safety: 0 safe, 1 unsafe, 2 partial.
@@ -155,6 +209,8 @@ containers and digests. The test `format_is_pinned` fails when any of it changes
 
 ## Changes
 
+- 0.2 added imports and files with several containers. Digests are the same as in
+  0.1, but containers of 0.1 have to be made again from their exports.
 - New node kinds raise the IR minor version. Old modules keep their digests.
 - Anything that changes the bytes or digest of an existing module needs a new
   major version.

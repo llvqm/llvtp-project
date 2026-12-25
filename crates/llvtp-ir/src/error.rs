@@ -14,6 +14,12 @@ pub enum IrError {
     UnknownConstant { decl: String, constant: String },
     /// Two declarations introduce the same constant.
     DuplicateConstant { constant: String },
+    /// No earlier module declares a constant that a module imports.
+    MissingImport { constant: String },
+    /// An earlier module declares an imported constant, but differently.
+    ImportMismatch { constant: String },
+    /// Modules of different theories or revisions cannot be linked.
+    MixedTheories { expected: String, found: String },
     /// A value is outside its domain, such as a non-canonical numeral.
     Invalid { what: &'static str, detail: String },
     /// The input is not an LLVTP container.
@@ -42,6 +48,15 @@ impl fmt::Display for IrError {
                 write!(f, "`{decl}` uses `{constant}`, which is not declared before it")
             }
             Self::DuplicateConstant { constant } => write!(f, "`{constant}` is declared twice"),
+            Self::MissingImport { constant } => {
+                write!(f, "`{constant}` is imported, but no module given before declares it")
+            }
+            Self::ImportMismatch { constant } => {
+                write!(f, "the module was made for another declaration of `{constant}`")
+            }
+            Self::MixedTheories { expected, found } => {
+                write!(f, "a module of theory {found} cannot be used with modules of {expected}")
+            }
             Self::Invalid { what, detail } => write!(f, "invalid {what}: {detail}"),
             Self::NotAContainer => write!(f, "not an LLVTP container"),
             Self::UnsupportedVersion { what, found } => write!(f, "unsupported {what}: {found}"),

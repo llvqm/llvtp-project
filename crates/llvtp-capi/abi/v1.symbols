@@ -9,6 +9,7 @@ status LLVTP_E_LIMIT 6
 status LLVTP_E_THEORY 7
 status LLVTP_E_IO 8
 status LLVTP_E_UNAVAILABLE 9
+status LLVTP_E_LINK 10
 status LLVTP_E_REJECTED 16
 status LLVTP_E_REFUSED 17
 status LLVTP_E_UNSUPPORTED 18
@@ -24,7 +25,9 @@ function llvtp_env_create_v1
 function llvtp_env_diag_count_v1
 function llvtp_env_diag_get_v1
 function llvtp_env_free_v1
+function llvtp_env_import_file_v1
 function llvtp_env_import_v1
+function llvtp_export_file_v1
 function llvtp_export_v1
 function llvtp_report_certificate_v1
 function llvtp_report_diag_count_v1

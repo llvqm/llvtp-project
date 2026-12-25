@@ -1,11 +1,12 @@
 use std::fmt;
 use std::time::Duration;
 
-use llvtp_ir::{Digest, Module, ModuleDigests};
-use llvtp_theory::{AuditOptions, AuditReport, Manifest, audit};
+use llvtp_ir::{Digest, IrError, Library, Limits, Meta};
+use llvtp_theory::{AuditOptions, AuditReport, Auditor, Manifest};
 
-use crate::backend::{Backend, Job, Verdict};
+use crate::backend::{Backend, Job, LeanExport, Verdict};
 use crate::cert::{Certificate, CertifiedChecker};
+use crate::source::{LoadError, Loaded, Modules};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckOptions {
@@ -30,7 +31,7 @@ impl Default for CheckOptions {
 /// The result of a check. Only `Accepted` says anything about proofs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
-    /// The audit passed and every checker accepted the module.
+    /// The audit passed and every checker accepted the modules.
     Accepted,
     /// A checker found a declaration that is not correct.
     Rejected,
@@ -70,7 +71,8 @@ pub struct CheckerResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
     pub outcome: Outcome,
-    /// Digest of the module that was checked.
+    /// Digest of all declarations that were checked, which does not depend on
+    /// how they are divided into modules.
     pub module: Digest,
     /// Present when the audit passed.
     pub audit: Option<AuditReport>,
@@ -82,51 +84,80 @@ pub struct Report {
     pub certificate: Option<Certificate>,
 }
 
-/// Audits a module and has every given checker check it.
-pub fn check(
+/// Checkers to run.
+pub type Backends<'a> = Vec<Box<dyn Backend + 'a>>;
+
+/// Audits modules and has every checker check all of them together.
+///
+/// The modules are read, audited and written out for the checkers one at a
+/// time. `backends` chooses the checkers when the first module is known.
+pub fn check<'b, E: From<LoadError>>(
     manifest: &Manifest,
-    module: &Module,
-    digests: &ModuleDigests,
-    backends: &[&dyn Backend],
+    limits: &Limits,
+    modules: &mut dyn Modules,
+    backends: impl FnOnce(&Meta) -> Result<Backends<'b>, E>,
     options: &CheckOptions,
-) -> Report {
+) -> Result<Report, E> {
+    let mut library = Library::new();
+    let first = modules.next_module(&mut library)?.ok_or(LoadError::Nothing)?;
+    let meta = first.module.meta().clone();
+    let backends = backends(&meta)?;
+    let checkers = qualify_all(manifest, meta.theory_revision, &backends, options);
+
+    let mut auditor = Auditor::new(manifest, &options.audit);
+    let mut export = LeanExport::create(limits).map_err(|error| error.to_string());
+    let mut next = Some(first);
+    while let Some(Loaded { module, digests, first }) = next {
+        auditor.module(&module, &digests, &library, first);
+        if checkers.is_ok() && auditor.is_clean() {
+            export = export.and_then(|mut export| match export.add(&module) {
+                Ok(()) => Ok(export),
+                Err(error) => Err(error.to_string()),
+            });
+        }
+        let held = export.as_ref().map_or(0, LeanExport::memory);
+        if library.memory() + modules.memory() + held + module.memory() > limits.memory {
+            let error = IrError::Limit { what: "memory", limit: limits.memory };
+            return Err(LoadError::Ir(error).into());
+        }
+        drop((module, digests));
+        next = modules.next_module(&mut library)?;
+    }
+
     let mut report = Report {
         outcome: Outcome::Refused,
-        module: digests.module(),
+        module: library.digest(0),
         audit: None,
         checkers: Vec::new(),
         diagnostics: Vec::new(),
         certificate: None,
     };
-    let audited = match audit(manifest, module, digests, &options.audit) {
+    let audited = match auditor.finish() {
         Ok(audited) => audited,
         Err(violations) => {
             report.diagnostics = violations.iter().map(ToString::to_string).collect();
-            return report;
+            return Ok(report);
+        }
+    };
+    let checkers = match checkers {
+        Ok(checkers) => checkers,
+        Err((outcome, message)) => {
+            report.audit = Some(audited);
+            report.outcome = outcome;
+            report.diagnostics.push(message);
+            return Ok(report);
         }
     };
 
-    let mut checkers = Vec::new();
-    for backend in backends {
-        match qualify(manifest, module.meta().theory_revision, *backend, options) {
-            Ok(checker) => checkers.push(checker),
-            Err((outcome, message)) => {
-                report.audit = Some(audited);
-                report.outcome = outcome;
-                report.diagnostics.push(message);
-                return report;
-            }
-        }
-    }
-    if checkers.is_empty() {
-        report.audit = Some(audited);
-        report.outcome = Outcome::Unsupported;
-        report.diagnostics.push("no checker was given".into());
-        return report;
-    }
-
     let axioms: Vec<String> = audited.axioms.iter().map(|axiom| axiom.name.clone()).collect();
-    let job = &Job::new(module, &axioms, options.timeout);
+    let job = &Job {
+        lean_export: export.and_then(|export| export.finish().map_err(|error| error.to_string())),
+        constant_count: library.constant_count(),
+        axioms: &axioms,
+        timeout: options.timeout,
+    };
+    // The checkers need the memory more.
+    drop(library);
     let verdicts: Vec<Verdict> = std::thread::scope(|scope| {
         let running: Vec<_> =
             backends.iter().map(|backend| scope.spawn(move || backend.check(job))).collect();
@@ -151,14 +182,27 @@ pub fn check(
         }
     }
     if report.outcome == Outcome::Accepted {
-        let certificate = Certificate::new(module, digests, &checkers, &audited);
-        report.certificate = Some(certificate);
+        report.certificate = Some(Certificate::new(report.module, &meta, &checkers, &audited));
     }
     report.checkers = (checkers.into_iter().zip(verdicts))
         .map(|(checker, verdict)| CheckerResult { checker, verdict })
         .collect();
     report.audit = Some(audited);
-    report
+    Ok(report)
+}
+
+/// Says which revision each checker's answer counts for. There must be at
+/// least one checker, and every answer must count.
+fn qualify_all(
+    manifest: &Manifest,
+    revision: u32,
+    backends: &[Box<dyn Backend + '_>],
+    options: &CheckOptions,
+) -> Result<Vec<CertifiedChecker>, (Outcome, String)> {
+    if backends.is_empty() {
+        return Err((Outcome::Unsupported, "no checker was given".into()));
+    }
+    backends.iter().map(|backend| qualify(manifest, revision, &**backend, options)).collect()
 }
 
 /// Decides whether a checker's answer would count, and for which revision.

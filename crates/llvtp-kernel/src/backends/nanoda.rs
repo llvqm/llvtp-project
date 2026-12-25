@@ -1,11 +1,12 @@
 use std::io::Write;
 use std::time::Duration;
 
+use llvtp4lean::TempDir;
 use serde_json::json;
 
 use super::excerpt;
 use crate::backend::{Backend, Capabilities, Job, Verdict};
-use crate::process::{self, TempDir};
+use crate::process;
 use crate::toolchain::{Toolchain, ToolchainError};
 
 /// The independent checker `nanoda`, as bundled with a Lean toolchain.
@@ -93,7 +94,7 @@ impl Backend for Nanoda {
         if output.status.code() == Some(PANICKED) {
             return Verdict::Rejected(excerpt(&output.text()));
         }
-        let expected = job.module().constant_count();
+        let expected = job.constant_count();
         let checked = (output.stdout.strip_prefix("Checked "))
             .and_then(|rest| rest.split_once(" declarations with no typechecker errors"))
             .and_then(|(count, _)| count.parse::<usize>().ok());

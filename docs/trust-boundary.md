@@ -1,6 +1,6 @@
 # Trust boundary
 
-When LLVTP reports a module as accepted, the claim is: *every declaration that is
+When LLVTP reports modules as accepted, the claim is: *every declaration that is
 not an axiom is correct under the theory of the checkers' revisions, given the
 axioms listed as used.*
 
@@ -23,6 +23,9 @@ axioms listed as used.*
 
 ## What it does not rest on
 
+- **How declarations are divided into modules.** Every module states the digests of
+  what it imports, and linking compares them. The audit and the checkers see the
+  whole library.
 - **The producer of the module.** Exports and containers may come from anyone.
 - **The importer.** If it misreads an export, a different module is stored and
   that one is checked. Compare the statements you care about.
@@ -32,7 +35,11 @@ axioms listed as used.*
 
 - That a theorem says what its name suggests. Read the statement, or compare its
   semantic closure digest with one you have reviewed.
-- That everything that was meant to be exported is there. Use `--require`.
+- That everything that was meant to be exported is there. An export that stops after
+  a complete line, or a library that stops after a complete module, cannot be told
+  from a shorter one. Use `--require`.
+- That it checked the proofs in *your* export. With `--base`, a theorem that the base
+  already has [keeps the proof of the base](lean4-profile.md#what-varies-between-exports).
 - That the theory is consistent.
 - Anything about how `leanchecker` and `nanoda` behave on input designed to attack
   them as programs. They run without a sandbox, with the caller's permissions.

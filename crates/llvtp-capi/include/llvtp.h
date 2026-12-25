@@ -1,5 +1,5 @@
 /*
- * LLVTP Kernel ABI, draft 0.1.
+ * LLVTP Kernel ABI, draft 0.2.
  *
  * Rules that hold for every function:
  *
@@ -10,7 +10,8 @@
  *    handles are independent. There is no global state.
  *  - Text is UTF-8 with an explicit length and no terminator.
  *  - Option structs start with their size. A larger struct from a newer header
- *    is accepted if the fields this version does not know are zero.
+ *    is accepted if the fields this version does not know are zero, and in a
+ *    smaller one from an older header the missing fields count as zero.
  *
  * While the major version is 0, any of this may still change.
  */
@@ -25,7 +26,7 @@ extern "C" {
 #endif
 
 #define LLVTP_ABI_MAJOR 0
-#define LLVTP_ABI_MINOR 1
+#define LLVTP_ABI_MINOR 2
 
 /* Values are never reused. Treat unknown ones as failure. */
 typedef int32_t llvtp_status;
@@ -49,13 +50,16 @@ typedef int32_t llvtp_status;
 #define LLVTP_E_IO 8
 /* A checker or toolchain is not installed, or its name is unknown. */
 #define LLVTP_E_UNAVAILABLE 9
+/* Modules do not fit together: an import is missing or is not what the module
+ * was made for, a constant is declared twice, or the theories differ. */
+#define LLVTP_E_LINK 10
 
 /* Outcomes of a check other than acceptance. */
 /* A checker found an incorrect declaration. */
 #define LLVTP_E_REJECTED 16
 /* The audit found a violation, such as an axiom that is not permitted. */
 #define LLVTP_E_REFUSED 17
-/* No given checker implements the module's theory revision. */
+/* No given checker implements the modules' theory revision. */
 #define LLVTP_E_UNSUPPORTED 18
 /* A checker is revoked for the theory revision. */
 #define LLVTP_E_REVOKED 19
@@ -89,8 +93,11 @@ typedef struct llvtp_buf {
 typedef struct llvtp_env_options_v1 {
     uint32_t struct_size;
     uint32_t reserved; /* must be 0 */
-    uint64_t max_container_bytes; /* 0 for the default */
-    uint64_t max_terms; /* 0 for the default */
+    uint64_t max_container_bytes; /* for each module; 0 for the default */
+    uint64_t max_terms; /* in each module; 0 for the default */
+    /* Since 0.2. Approximate memory for tables in bytes; 0 for the default of
+     * 1 GiB. Buffers of the client and checkers are not included. */
+    uint64_t max_memory;
 } llvtp_env_options_v1;
 
 /* An axiom that a check may rest on. An empty digest means the theory's own
@@ -113,7 +120,7 @@ typedef struct llvtp_check_options_v1 {
     const llvtp_str *backends;
     size_t backend_count;
     /* Version or directory of the Lean toolchain that provides the checkers.
-     * If empty, the version that produced the module. */
+     * If empty, the version that produced the first module. */
     llvtp_str toolchain;
     /* Axioms permitted in addition to the theory's defaults. */
     const llvtp_axiom_v1 *axioms;
@@ -145,23 +152,33 @@ llvtp_status llvtp_env_create_v1(const llvtp_env_options_v1 *options, llvtp_env 
 /* Frees an environment. NULL is allowed. */
 llvtp_status llvtp_env_free_v1(llvtp_env *env);
 
-/* Reads a module. An environment holds at most one; a second import fails with
- * LLVTP_E_STATE. After a failed import the environment is still empty.
+/* Reads modules and links them to those already in the environment, which must
+ * have everything the new ones import. Several containers may follow each other
+ * in `data`. Declarations of a Lean export that are already there are compared
+ * and not added again. After a failed import the environment is as before.
  * Importing does not check proofs. */
 llvtp_status llvtp_env_import_v1(llvtp_env *env, uint32_t format, const uint8_t *data, size_t len);
+
+/* Like llvtp_env_import_v1, but reads a file, a part at a time. */
+llvtp_status llvtp_env_import_file_v1(llvtp_env *env, uint32_t format, llvtp_str path);
 
 /* Messages about the last call that failed on this environment. They are valid
  * until the next call on it. */
 llvtp_status llvtp_env_diag_count_v1(const llvtp_env *env, size_t *out);
 llvtp_status llvtp_env_diag_get_v1(const llvtp_env *env, size_t index, llvtp_str *out);
 
-/* Writes the module of an environment. */
+/* Writes all modules of an environment: containers one after another, or a
+ * single Lean export. LLVTP_E_STATE if there is none. */
 llvtp_status llvtp_export_v1(llvtp_env *env, uint32_t format, llvtp_buf *out);
 
+/* Like llvtp_export_v1, but writes a file, a part at a time. An existing file
+ * is replaced, and only when the new one is complete. */
+llvtp_status llvtp_export_file_v1(llvtp_env *env, uint32_t format, llvtp_str path);
+
 /*
- * Checks the module of an environment. `options` may be NULL.
+ * Checks all modules of an environment together. `options` may be NULL.
  *
- * Returns LLVTP_OK only if the module was accepted. For the outcomes
+ * Returns LLVTP_OK only if everything was accepted. For the outcomes
  * LLVTP_E_REJECTED to LLVTP_E_INCONCLUSIVE, `*out` is a report that says why;
  * for other errors it is NULL and the environment has the messages. This call
  * starts external programs and can take long.
@@ -172,15 +189,16 @@ llvtp_status llvtp_check_v1(llvtp_env *env, const llvtp_check_options_v1 *option
 /* The status that llvtp_check_v1 returned with the report. */
 llvtp_status llvtp_report_outcome_v1(const llvtp_report *report, llvtp_status *out);
 
-/* SHA-256 digest of the module that was checked. */
+/* SHA-256 digest of all declarations that were checked, in order. It does not
+ * depend on how they are divided into modules. */
 llvtp_status llvtp_report_module_v1(const llvtp_report *report, uint8_t out[32]);
 
-/* Reasons for not accepting the module, valid as long as the report. */
+/* Reasons for not accepting the modules, valid as long as the report. */
 llvtp_status llvtp_report_diag_count_v1(const llvtp_report *report, size_t *out);
 llvtp_status llvtp_report_diag_get_v1(const llvtp_report *report, size_t index, llvtp_str *out);
 
-/* The certificate, valid as long as the report. LLVTP_E_STATE if the module
- * was not accepted. */
+/* The certificate, valid as long as the report. LLVTP_E_STATE if they
+ * were not accepted. */
 llvtp_status llvtp_report_certificate_v1(const llvtp_report *report, llvtp_str *out);
 
 /* Frees a report. NULL is allowed. */

@@ -3,14 +3,19 @@
 //! Reading is strict. Unknown records, unknown keys, forward references,
 //! out-of-sequence identifiers and unterminated input are errors, because
 //! guessing would mean storing something other than what Lean exported.
+//!
+//! Both directions work on one module at a time. What has to be remembered
+//! about the others goes to temporary files where that is possible.
 #![forbid(unsafe_code)]
 
 mod emit;
 mod import;
 mod ndjson;
+mod spill;
 
-pub use emit::{EmitError, emit};
-pub use import::{ImportError, ImportErrorKind, import};
+pub use emit::{EmitError, Emitter, emit};
+pub use import::{ImportError, ImportErrorKind, Imported, Importer, MODULE_TERMS};
+pub use spill::TempDir;
 
 /// Recorded as the source format of imported modules.
 pub const SOURCE_FORMAT: &str = "lean4export-ndjson";

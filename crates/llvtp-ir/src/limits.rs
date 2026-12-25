@@ -16,6 +16,10 @@ pub struct Limits {
     pub decls: u32,
     /// Elements of any single list, such as universe arguments.
     pub list_len: u32,
+    /// Approximate memory for everything held at one time, in bytes. It is
+    /// estimated from entry counts rather than measured, and checked before
+    /// tables are built.
+    pub memory: u64,
     /// Term nodes visited while computing dependency closures. Declarations
     /// share subterms, so this can exceed `exprs`.
     pub closure_work: u64,
@@ -30,9 +34,19 @@ impl Default for Limits {
             exprs: 1 << 28,
             decls: 1 << 24,
             list_len: 1 << 16,
+            memory: 1 << 30,
             closure_work: 1 << 33,
         }
     }
+}
+
+/// Peak memory for building a module, bringing it into canonical form and
+/// computing its digests. Hash tables and vectors are counted at the size they
+/// have just after growing.
+pub(crate) fn module_memory(terms: u64, symbols: u64, decls: u64, bytes: u64) -> u64 {
+    [(terms, 160), (symbols, 150), (decls, 600), (bytes, 1)]
+        .iter()
+        .fold(0, |sum: u64, &(count, size)| sum.saturating_add(count.saturating_mul(size)))
 }
 
 pub(crate) fn within(what: &'static str, value: u64, limit: u64) -> Result<(), IrError> {

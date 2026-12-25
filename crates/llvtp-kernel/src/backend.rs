@@ -1,13 +1,10 @@
 use std::fs::File;
-use std::io::{BufWriter, Write as _};
+use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::time::Duration;
 
-use llvtp_ir::Module;
-use llvtp4lean::EmitError;
-
-use crate::process::TempDir;
+use llvtp_ir::{Limits, Module};
+use llvtp4lean::{EmitError, Emitter, TempDir};
 
 /// What a checker can tell. Informational: LLVTP does not rely on any of it
 /// for soundness.
@@ -22,24 +19,69 @@ pub struct Capabilities {
     pub explains_rejection: bool,
 }
 
-/// One module to check.
+/// Lean's text form of the modules to check, in a temporary file that all
+/// checkers share. It is written from what is stored, module by module.
+#[derive(Debug)]
+pub struct LeanExport {
+    path: PathBuf,
+    emitter: Emitter<BufWriter<File>>,
+    _dir: TempDir,
+}
+
+impl LeanExport {
+    pub fn create(limits: &Limits) -> io::Result<Self> {
+        let dir = TempDir::new()?;
+        let path = dir.path().join("modules.ndjson");
+        let file = BufWriter::with_capacity(1 << 16, File::create_new(&path)?);
+        Ok(Self { path, emitter: Emitter::new(file, limits), _dir: dir })
+    }
+
+    pub fn add(&mut self, module: &Module) -> Result<(), EmitError> {
+        self.emitter.module(module)
+    }
+
+    /// Approximate memory in use, in bytes.
+    pub fn memory(&self) -> u64 {
+        self.emitter.memory()
+    }
+
+    /// Finishes the file and releases everything else.
+    pub fn finish(self) -> Result<FinishedExport, EmitError> {
+        self.emitter.finish()?;
+        Ok(FinishedExport { path: self.path, _dir: self._dir })
+    }
+}
+
+#[derive(Debug)]
+pub struct FinishedExport {
+    path: PathBuf,
+    _dir: TempDir,
+}
+
+/// Modules to check, together with all that they import.
 #[derive(Debug)]
 pub struct Job<'a> {
-    module: &'a Module,
-    axioms: &'a [String],
-    timeout: Duration,
-    lean_export: OnceLock<Result<(TempDir, PathBuf), String>>,
+    pub(crate) lean_export: Result<FinishedExport, String>,
+    pub(crate) constant_count: usize,
+    pub(crate) axioms: &'a [String],
+    pub(crate) timeout: Duration,
 }
 
 impl<'a> Job<'a> {
     /// `axioms` are those the checker should let pass. The audit has already
     /// decided that nothing depends on any other axiom.
-    pub fn new(module: &'a Module, axioms: &'a [String], timeout: Duration) -> Self {
-        Self { module, axioms, timeout, lean_export: OnceLock::new() }
+    pub fn new(
+        lean_export: FinishedExport,
+        constant_count: usize,
+        axioms: &'a [String],
+        timeout: Duration,
+    ) -> Self {
+        Self { lean_export: Ok(lean_export), constant_count, axioms, timeout }
     }
 
-    pub fn module(&self) -> &Module {
-        self.module
+    /// Number of constants that all declarations introduce.
+    pub fn constant_count(&self) -> usize {
+        self.constant_count
     }
 
     pub fn axioms(&self) -> &[String] {
@@ -51,20 +93,10 @@ impl<'a> Job<'a> {
         self.timeout
     }
 
-    /// The module as a Lean export, in a temporary file that all checkers
-    /// share and that lasts as long as the job.
+    /// The modules as one Lean export, which lasts as long as the job.
     pub fn lean_export(&self) -> Result<&Path, String> {
-        let write = || {
-            let dir = TempDir::new()?;
-            let path = dir.path().join("module.ndjson");
-            let mut file = BufWriter::with_capacity(1 << 16, File::create_new(&path)?);
-            llvtp4lean::emit(self.module, &mut file)?;
-            file.flush()?;
-            Ok::<_, EmitError>((dir, path))
-        };
-        let export = self.lean_export.get_or_init(|| write().map_err(|error| error.to_string()));
-        match export {
-            Ok((_, path)) => Ok(path),
+        match &self.lean_export {
+            Ok(export) => Ok(&export.path),
             Err(error) => Err(format!("cannot write the export: {error}")),
         }
     }
@@ -89,7 +121,22 @@ pub trait Backend: Send + Sync {
 
     fn capabilities(&self) -> Capabilities;
 
-    /// Checks every declaration of the module. Implementations must return
+    /// Checks every declaration of the modules. Implementations must return
     /// [`Verdict::Accepted`] only for an unmistakable success.
     fn check(&self, job: &Job<'_>) -> Verdict;
+}
+
+impl<T: Backend + ?Sized> Backend for &T {
+    fn id(&self) -> &str {
+        (**self).id()
+    }
+    fn version(&self) -> &str {
+        (**self).version()
+    }
+    fn capabilities(&self) -> Capabilities {
+        (**self).capabilities()
+    }
+    fn check(&self, job: &Job<'_>) -> Verdict {
+        (**self).check(job)
+    }
 }

@@ -1,10 +1,11 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use llvtp_ir::Limits;
+use llvtp_ir::{IrError, Library, Limits, encode};
 use llvtp_kernel::{
-    Backend, Capabilities, CertError, Certificate, CheckOptions, Environment, Job, LeanChecker,
-    Nanoda, Outcome, Report, Toolchain, Verdict,
+    Backend, Capabilities, CertError, Certificate, CheckOptions, EnvError, Environment, Files,
+    Input, Job, LeanChecker, LeanExport, LoadError, LoadOptions, Loaded, Modules, Nanoda, Outcome,
+    Output, Report, Toolchain, Verdict,
 };
 use llvtp_theory::{AuditOptions, Manifest, PermittedAxiom, Revocation};
 
@@ -14,9 +15,25 @@ fn source(name: &str) -> String {
 }
 
 fn environment_with(manifest: Manifest, text: &str) -> Environment {
-    let mut environment = Environment::new(manifest, Limits::default());
+    let mut environment = Environment::new(manifest, LoadOptions::default());
     environment.load_lean_export(text.as_bytes()).unwrap();
     environment
+}
+
+/// Divides an export into modules of about 100 terms.
+fn divided(text: &str) -> Environment {
+    let options = LoadOptions { module_terms: 100, ..LoadOptions::default() };
+    let mut environment = Environment::new(Manifest::lean4(), options);
+    environment.load_lean_export(text.as_bytes()).unwrap();
+    environment
+}
+
+fn modules(environment: &Environment) -> Vec<Loaded> {
+    let mut bytes = Vec::new();
+    environment.write_containers(&mut bytes).unwrap();
+    let mut input = Input::containers(&LoadOptions::default(), &bytes[..]);
+    let mut library = Library::new();
+    std::iter::from_fn(|| input.next_module(&mut library).unwrap()).collect()
 }
 
 fn environment(name: &str) -> Environment {
@@ -90,10 +107,15 @@ fn verdicts_are_combined_cautiously() {
 fn forgeries_never_reach_a_checker() {
     for (name, constant) in [("forged-nat-add", "`Nat.add`"), ("forged-propext", "`propext`")] {
         let accept = Fake::new(Verdict::Accepted);
-        let report = run(&environment(name), &[&accept], &CheckOptions::default());
-        assert_eq!(report.outcome, Outcome::Refused);
-        assert!(report.diagnostics[0].contains(constant), "{:?}", report.diagnostics);
-        assert_eq!(accept.calls.load(Ordering::Relaxed), 0);
+        // Division into modules hides nothing from the audit.
+        let divided = divided(&source(name));
+        assert!(modules(&divided).len() > 1);
+        for environment in [environment(name), divided] {
+            let report = run(&environment, &[&accept], &CheckOptions::default());
+            assert_eq!(report.outcome, Outcome::Refused);
+            assert!(report.diagnostics[0].contains(constant), "{:?}", report.diagnostics);
+            assert_eq!(accept.calls.load(Ordering::Relaxed), 0);
+        }
     }
 }
 
@@ -129,7 +151,7 @@ fn axioms_are_judged_by_use_and_statement() {
 
     // An explicit digest replaces the theory's pin.
     let mut wrong = both;
-    wrong[0].digest = Some(environment.loaded().unwrap().digests.module());
+    wrong[0].digest = Some(environment.library().digest(0));
     assert_eq!(check(Some(wrong), &[]).outcome, Outcome::Refused);
 }
 
@@ -147,7 +169,7 @@ fn audits_look_at_the_whole_module() {
     };
     let core = source("core-4.37.1");
     let meta = format!("{}\n", core.lines().next().unwrap());
-    refused(Manifest::lean4(), &meta, "declares nothing");
+    refused(Manifest::lean4(), &meta, "nothing is declared");
     let marked = core.replacen("\"safety\":\"safe\"", "\"safety\":\"unsafe\"", 1);
     refused(Manifest::lean4(), &marked, "unsafe or partial");
     let mut narrow = Manifest::lean4();
@@ -178,9 +200,12 @@ fn revocation_ends_trust_but_not_readability() {
     let environment = environment("core-4.37.1");
     let accept = Fake::new(Verdict::Accepted);
     let certificate = run(&environment, &[&accept], &CheckOptions::default()).certificate.unwrap();
-    let loaded = environment.loaded().unwrap();
-    let validate =
-        |manifest: &Manifest| certificate.validate(manifest, &loaded.module, &loaded.digests);
+    let mut container = Vec::new();
+    environment.write_containers(&mut container).unwrap();
+    let validate = |manifest: &Manifest| {
+        let mut modules = Input::containers(&LoadOptions::default(), &container[..]);
+        certificate.validate(manifest, &mut modules).unwrap()
+    };
     assert_eq!(validate(environment.manifest()), Ok(()));
 
     let mut manifest = Manifest::lean4();
@@ -191,8 +216,8 @@ fn revocation_ends_trust_but_not_readability() {
         reason: "test".into(),
     });
     assert!(matches!(validate(&manifest), Err(CertError::Revoked { .. })));
-    let mut revoked = Environment::new(manifest, Limits::default());
-    revoked.load_container(&llvtp_ir::encode(&loaded.module)).unwrap();
+    let mut revoked = Environment::new(manifest, LoadOptions::default());
+    revoked.load_containers(&container[..]).unwrap();
     let report = run(&revoked, &[&accept], &CheckOptions::default());
     assert_eq!(report.outcome, Outcome::Revoked);
     assert_eq!(accept.calls.load(Ordering::Relaxed), 1);
@@ -207,10 +232,10 @@ fn certificates_are_bound_to_their_module() {
     assert_eq!(text.parse::<Certificate>().unwrap(), certificate);
 
     let validate = |text: &str, environment: &Environment| {
-        let loaded = environment.loaded().unwrap();
-        let certificate = text.parse::<Certificate>()?;
-        certificate.validate(environment.manifest(), &loaded.module, &loaded.digests)
+        environment.validate(&text.parse::<Certificate>()?).unwrap()
     };
+    // The same declarations in other modules are still the same.
+    assert_eq!(validate(&text, &divided(&source("core-4.37.1"))), Ok(()));
     let error = validate(&text, &environment("core-4.36.0")).unwrap_err();
     assert_eq!(error, CertError::Mismatch { what: "module" });
     let error = validate(&text.replace("theory lean4 3", "theory lean4 2"), &first).unwrap_err();
@@ -260,10 +285,14 @@ fn real_backends(version: &str) -> Option<(LeanChecker, Nanoda)> {
 
 fn real_checks(version: &str) {
     let Some((lean, nanoda)) = real_backends(version) else { return };
-    let report =
-        run(&environment(&format!("core-{version}")), &[&lean, &nanoda], &CheckOptions::default());
-    assert_eq!(report.outcome, Outcome::Accepted);
-    assert_eq!(report.checkers.len(), 2);
+    let source = source(&format!("core-{version}"));
+    let reports = [environment_with(Manifest::lean4(), &source), divided(&source)].map(|loaded| {
+        let report = run(&loaded, &[&lean, &nanoda], &CheckOptions::default());
+        assert_eq!(report.outcome, Outcome::Accepted);
+        assert_eq!(report.checkers.len(), 2);
+        report
+    });
+    assert_eq!(reports[0], reports[1]);
 }
 
 #[test]
@@ -294,10 +323,12 @@ fn wrong_proof() -> String {
 #[test]
 fn real_checkers_reject_wrong_proofs() {
     let Some((lean, nanoda)) = real_backends("4.37.1") else { return };
-    let environment = environment_with(Manifest::lean4(), &wrong_proof());
-    for backend in [&lean as &dyn Backend, &nanoda] {
-        let report = run(&environment, &[backend], &CheckOptions::default());
-        assert_eq!(report.outcome, Outcome::Rejected, "{}", backend.id());
+    let wrong = wrong_proof();
+    for environment in [environment_with(Manifest::lean4(), &wrong), divided(&wrong)] {
+        for backend in [&lean as &dyn Backend, &nanoda] {
+            let report = run(&environment, &[backend], &CheckOptions::default());
+            assert_eq!(report.outcome, Outcome::Rejected, "{}", backend.id());
+        }
     }
 }
 
@@ -309,8 +340,11 @@ fn real_checkers_accept_forgeries() {
     for name in ["forged-nat-add", "forged-propext"] {
         let environment = environment(name);
         let axioms = ["propext".to_owned()];
-        let module = &environment.loaded().unwrap().module;
-        let job = Job::new(module, &axioms, CheckOptions::default().timeout);
+        let mut export = LeanExport::create(&Limits::default()).unwrap();
+        modules(&environment).iter().for_each(|loaded| export.add(&loaded.module).unwrap());
+        let count = environment.library().constant_count();
+        let timeout = CheckOptions::default().timeout;
+        let job = Job::new(export.finish().unwrap(), count, &axioms, timeout);
         assert_eq!(lean.check(&job), Verdict::Accepted);
         assert_eq!(nanoda.check(&job), Verdict::Accepted);
     }
@@ -327,4 +361,176 @@ fn slow_checkers_are_stopped() {
         assert_eq!(report.outcome, Outcome::Inconclusive);
         assert!(report.diagnostics[0].contains("no answer within"), "{:?}", report.diagnostics);
     }
+}
+
+/// Reads all containers in `bytes` and returns the error.
+fn load_error(environment: &mut Environment, bytes: &[u8]) -> IrError {
+    match environment.load_containers(bytes).unwrap_err() {
+        EnvError::Load(LoadError::Ir(error)) => error,
+        error => panic!("{error}"),
+    }
+}
+
+#[test]
+fn failed_loading_changes_nothing() {
+    let whole = divided(&source("core-4.37.1"));
+    let parts: Vec<Vec<u8>> = modules(&whole).iter().map(|loaded| encode(&loaded.module)).collect();
+    let [first, rest @ ..] = &parts[..] else { panic!("no modules") };
+    let rest = rest.concat();
+    let written = |environment: &Environment| {
+        let mut bytes = Vec::new();
+        environment.write_containers(&mut bytes).unwrap();
+        bytes
+    };
+
+    let mut environment = Environment::new(Manifest::lean4(), LoadOptions::default());
+    let nothing = environment.write_containers(&mut Vec::new()).unwrap_err();
+    assert!(matches!(nothing, EnvError::NothingLoaded), "{nothing}");
+    assert!(matches!(load_error(&mut environment, &rest), IrError::MissingImport { .. }));
+    assert!(environment.library().is_empty());
+    let empty = environment.load_containers(&b""[..]).unwrap_err();
+    assert!(matches!(empty, EnvError::Load(LoadError::Nothing)), "{empty}");
+
+    environment.load_containers(&first[..]).unwrap();
+    let mut broken = rest.clone();
+    *broken.last_mut().unwrap() ^= 1;
+    assert!(matches!(load_error(&mut environment, &broken), IrError::DigestMismatch { .. }));
+    assert!(matches!(load_error(&mut environment, first), IrError::DuplicateConstant { .. }));
+    assert_eq!(written(&environment), *first);
+    environment.load_containers(&rest[..]).unwrap();
+    assert_eq!(written(&environment), written(&whole));
+    assert_eq!(environment.library().digest(0), whole.library().digest(0));
+
+    // An export of the same things has nothing to add.
+    environment.load_lean_export(source("core-4.37.1").as_bytes()).unwrap();
+    assert_eq!(written(&environment), written(&whole));
+    let accept = Fake::new(Verdict::Accepted);
+    run(&environment, &[&accept], &CheckOptions::default());
+    // Another release is another theory revision.
+    let other = environment.load_lean_export(source("core-4.36.0").as_bytes()).unwrap_err();
+    let EnvError::Load(LoadError::Import(other)) = &other else { panic!("{other}") };
+    let conflict = llvtp4lean::ImportErrorKind::Ir(IrError::MixedTheories {
+        expected: "lean4 3".into(),
+        found: "lean4 2".into(),
+    });
+    assert_eq!(format!("{:?}", other.kind), format!("{conflict:?}"));
+}
+
+/// A module says what its imports have to be. Put on top of something else, it
+/// does not link, so an audited base cannot be exchanged for a forged one.
+#[test]
+fn modules_cannot_be_moved_to_another_base() {
+    let genuine = modules(&divided(&source("core-4.37.1")));
+    let forged = modules(&divided(&source("forged-nat-add")));
+    let declares_nat_add = |loaded: &Loaded| loaded.module.name_index().find("Nat.add").is_some();
+    let at = genuine.iter().position(declares_nat_add).unwrap();
+    let forged_at = forged.iter().position(declares_nat_add).unwrap();
+    let mut environment = Environment::new(Manifest::lean4(), LoadOptions::default());
+    for loaded in &forged[..=forged_at] {
+        environment.load_containers(&encode(&loaded.module)[..]).unwrap();
+    }
+    let user = (genuine[at + 1..].iter())
+        .find(|loaded| {
+            let id = genuine[at].module.name_index().find("Nat.add").unwrap();
+            let name = genuine[at].digests.name(genuine[at].module.decl(id).name());
+            loaded.module.imports().iter().any(|import| import.key.name == *name)
+        })
+        .expect("something uses `Nat.add`");
+    let error = load_error(&mut environment, &encode(&user.module));
+    assert!(
+        matches!(error, IrError::ImportMismatch { .. } | IrError::MissingImport { .. }),
+        "{error}"
+    );
+}
+
+#[test]
+fn files_are_read_as_one_library() {
+    let dir = llvtp4lean::TempDir::new().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    let whole = divided(&source("core-4.37.1"));
+    let parts: Vec<Vec<u8>> = modules(&whole).iter().map(|loaded| encode(&loaded.module)).collect();
+    std::fs::write(path("a"), parts[..2].concat()).unwrap();
+    std::fs::write(path("b"), parts[2..].concat()).unwrap();
+    std::fs::write(path("c"), source("core-4.37.1")).unwrap();
+    std::fs::write(path("empty"), "").unwrap();
+    let manifest = Manifest::lean4();
+    let read = |names: &[&str], options: LoadOptions| {
+        let mut files = Files::new(&manifest, options, names.iter().map(|name| path(name)));
+        let mut library = Library::new();
+        while files.next_module(&mut library)?.is_some() {}
+        Ok::<_, LoadError>(library.digest(0))
+    };
+    let expected = whole.library().digest(0);
+    for names in [&["a", "b"][..], &["c"], &["a", "c"], &["a", "b", "c"]] {
+        assert_eq!(read(names, LoadOptions::default()).unwrap(), expected, "{names:?}");
+    }
+    for (names, culprit) in
+        [(&["b", "a"][..], "b"), (&["a", "a"], "a"), (&["a", "empty"], "empty"), (&["d"], "d")]
+    {
+        let error = read(names, LoadOptions::default()).unwrap_err();
+        let message = error.to_string();
+        assert!(message.starts_with(path(culprit).to_str().unwrap()), "{message}");
+    }
+
+    // The limit holds for what is kept about earlier modules, too.
+    let limited = |memory: u64| {
+        let limits = Limits { memory, ..Limits::default() };
+        LoadOptions { limits, ..LoadOptions::default() }
+    };
+    let largest = modules(&whole).iter().map(|loaded| loaded.module.memory()).max().unwrap();
+    read(&["a", "b"], limited(largest + 40_000)).unwrap();
+    let error = read(&["a", "b"], limited(largest + 1000)).unwrap_err();
+    let limit = IrError::Limit { what: "memory", limit: largest + 1000 };
+    assert!(matches!(error.cause(), LoadError::Ir(error) if *error == limit), "{error}");
+}
+
+#[test]
+fn checks_respect_the_memory_limit() {
+    let source = source("core-4.37.1");
+    let check = |memory: u64| {
+        let mut options = LoadOptions { module_terms: 100, ..LoadOptions::default() };
+        options.limits.memory = memory;
+        let manifest = Manifest::lean4();
+        let mut modules = Input::lean_export(&manifest, &options, source.as_bytes());
+        let accept = Fake::new(Verdict::Accepted);
+        let backends = |_: &_| Ok::<_, LoadError>(vec![Box::new(accept) as Box<dyn Backend>]);
+        let limits = &options.limits;
+        llvtp_kernel::check(&manifest, limits, &mut modules, backends, &CheckOptions::default())
+            .map(|report| report.outcome)
+    };
+    assert_eq!(check(2_000_000).unwrap(), Outcome::Accepted);
+    assert!(check(200_000).unwrap_err().to_string().contains("memory > 200000"));
+}
+
+#[test]
+fn output_files_appear_only_when_complete() {
+    use std::io::Write;
+    let dir = llvtp4lean::TempDir::new().unwrap();
+    let path = dir.path().join("out");
+    let names = || std::fs::read_dir(dir.path()).unwrap().count();
+    let mut output = Output::create(&path).unwrap();
+    output.write_all(b"incomplete").unwrap();
+    output.flush().unwrap();
+    assert!(!path.exists() && names() == 1);
+    drop(output);
+    assert_eq!(names(), 0);
+
+    Output::save(&path, b"first").unwrap();
+    let mut output = Output::create(&path).unwrap();
+    output.write_all(b"incomplete").unwrap();
+    drop(output);
+    assert_eq!(std::fs::read(&path).unwrap(), b"first");
+    Output::save(&path, b"second").unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"second");
+    assert_eq!(names(), 1);
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        Output::save(&link, b"third").unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(std::fs::read(&path).unwrap(), b"third");
+        Output::save("/dev/null", b"nothing").unwrap();
+    }
+    assert!(Output::create(dir.path().join("missing/out")).is_err());
 }
