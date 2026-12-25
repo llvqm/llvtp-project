@@ -7,31 +7,100 @@
 
 use std::collections::HashMap;
 
-use llvtp_ir::{Expr, ExprId, InductiveBlock, Module, Name, NameId};
+use llvtp_ir::{Decl, Expr, ExprId, InductiveBlock, Module, Name, NameId, Recursor};
 
-/// Whether the values fit the rest of the block.
-pub(crate) fn data_fits(module: &Module, block: &InductiveBlock) -> bool {
-    shares_parameters(module, block) && properties_fit(module, block)
+/// What the audit needs to know about the terms of a module. It is found out for
+/// all of them at once, because types of constructors can share long parts.
+#[derive(Debug)]
+pub(crate) struct Terms(Vec<Facts>);
+
+/// Numbers of declarations are counted from 1, and 0 means that there is none.
+#[derive(Debug, Clone, Copy, Default)]
+struct Facts {
+    /// Number of function types at the start.
+    binders: u32,
+    /// The last declaration of an inductive type of this module that is mentioned.
+    mentioned: u32,
+    /// The same for the arguments of the function types at the start.
+    in_arguments: u32,
+    /// The same for those arguments that are functions themselves.
+    under_pi: u32,
+}
+
+impl Terms {
+    pub fn new(module: &Module) -> Self {
+        let mut types = vec![0; module.names().len()];
+        for (number, decl) in (1..).zip(module.decls()) {
+            if let Decl::Inductive(block) = decl {
+                block.types.iter().for_each(|ty| types[ty.head.name.index()] = number);
+            }
+        }
+        let mut all: Vec<Facts> = Vec::with_capacity(module.exprs().len());
+        for &expr in module.exprs() {
+            // This follows the definitions in Lean's `inductive.cpp`, which look at
+            // the terms as they are, without reducing anything.
+            let mentioned =
+                |parts: &[ExprId]| parts.iter().map(|part| all[part.index()].mentioned).max();
+            let mentioned = match expr {
+                Expr::App(left, right) => mentioned(&[left, right]),
+                Expr::Lam { ty, body, .. } | Expr::Pi { ty, body, .. } => mentioned(&[ty, body]),
+                Expr::Let { ty, value, body, .. } => mentioned(&[ty, value, body]),
+                Expr::Proj { value, .. } => mentioned(&[value]),
+                Expr::Const(name, _) => Some(types[name.index()]),
+                // The audit refuses extension nodes in this theory anyway.
+                Expr::BVar(_)
+                | Expr::Sort(_)
+                | Expr::NatLit(_)
+                | Expr::StrLit(_)
+                | Expr::Ext(_) => None,
+            };
+            let mut facts = Facts { mentioned: mentioned.unwrap_or(0), ..Facts::default() };
+            if let Expr::Pi { ty, body, .. } = expr {
+                let (ty, rest) = (all[ty.index()], all[body.index()]);
+                facts.binders = rest.binders + 1;
+                facts.in_arguments = rest.in_arguments.max(ty.mentioned);
+                let inner = if ty.binders > 0 { ty.mentioned } else { 0 };
+                facts.under_pi = rest.under_pi.max(inner);
+            }
+            all.push(facts);
+        }
+        Self(all)
+    }
+}
+
+/// Whether the values fit the rest of the block, which is declaration `number` of
+/// the module, counted from 1.
+pub(crate) fn data_fits(
+    module: &Module,
+    terms: &Terms,
+    number: u32,
+    block: &InductiveBlock,
+) -> bool {
+    shares_parameters(terms, block) && properties_fit(module, terms, number, block)
 }
 
 /// Whether all parts of a block have the same members and parameters. Only a
 /// recursor may have one more universe parameter, which comes first.
-fn shares_parameters(module: &Module, block: &InductiveBlock) -> bool {
+fn shares_parameters(terms: &Terms, block: &InductiveBlock) -> bool {
     let Some(first) = block.types.first() else { return false };
     let (levels, count) = (&first.head.level_params, first.num_params);
     let is_all = |all: &[NameId]| all.iter().eq(block.types.iter().map(|ty| &ty.head.name));
-    let types = block.types.iter().all(|ty| {
-        let own = block.ctors.iter().filter(|ctor| ctor.inductive == ty.head.name);
-        ty.head.level_params == *levels
-            && ty.num_params == count
-            && is_all(&ty.all)
-            && own.zip(0..).all(|(ctor, index)| ctor.index == index)
+    let types = block
+        .types
+        .iter()
+        .all(|ty| ty.head.level_params == *levels && ty.num_params == count && is_all(&ty.all));
+    // The constructors of each type are numbered from 0.
+    let mut next: HashMap<NameId, u32> = block.types.iter().map(|ty| (ty.head.name, 0)).collect();
+    let numbered = block.ctors.iter().all(|ctor| {
+        next.get_mut(&ctor.inductive)
+            .is_none_or(|next| std::mem::replace(next, *next + 1) == ctor.index)
     });
     types
+        && numbered
         && block.ctors.iter().all(|ctor| {
             ctor.head.level_params == *levels
                 && ctor.num_params == count
-                && count.checked_add(ctor.num_fields) == Some(binders(module, ctor.head.ty))
+                && count.checked_add(ctor.num_fields) == Some(terms.0[ctor.head.ty.index()].binders)
         })
         && block.recursors.iter().all(|recursor| {
             let own = &recursor.head.level_params;
@@ -41,97 +110,34 @@ fn shares_parameters(module: &Module, block: &InductiveBlock) -> bool {
         })
 }
 
-fn binders(module: &Module, ty: ExprId) -> u32 {
-    let (mut ty, mut count) = (ty, 0);
-    while let Expr::Pi { body, .. } = module.expr(ty) {
-        (ty, count) = (body, count + 1);
-    }
-    count
-}
-
 /// Whether the values fit that Lean computes from the constructors.
-fn properties_fit(module: &Module, block: &InductiveBlock) -> bool {
+fn properties_fit(module: &Module, terms: &Terms, number: u32, block: &InductiveBlock) -> bool {
     // Checkers do compare recursors, so those can be relied on. There is one
     // for each type and one for each type that the block is nested in.
     let Some(nested) = block.recursors.len().checked_sub(block.types.len()) else {
         return false;
     };
-    let occurs = occurrences(module, block);
+    // Terms can only mention this declaration and earlier ones, so if they mention
+    // this one, then it is the last.
+    let facts = || block.ctors.iter().map(|ctor| terms.0[ctor.head.ty.index()]);
+    // A constructor has an argument whose type mentions a type of the block.
+    let is_rec = facts().any(|facts| facts.in_arguments == number);
+    // Such an argument is itself a function.
+    let is_reflexive = facts().any(|facts| facts.under_pi == number);
+    let recursors: HashMap<NameId, &Recursor> = (block.recursors.iter())
+        .filter_map(|recursor| match module.names()[recursor.head.name.index()] {
+            Name::Str(prefix, last) if module.string(last) == "rec" => Some((prefix, recursor)),
+            _ => None,
+        })
+        .collect();
     block.types.iter().all(|ty| {
-        let recursor = block.recursors.iter().find(|recursor| {
-            matches!(module.names()[recursor.head.name.index()],
-                Name::Str(prefix, last) if prefix == ty.head.name && module.string(last) == "rec")
-        });
         // A type can be reflexive only by way of one that it is nested in,
         // whose declaration may be in another module.
-        let reflexive = ty.is_reflexive == occurs.under_pi || (nested > 0 && ty.is_reflexive);
+        let reflexive = ty.is_reflexive == is_reflexive || (nested > 0 && ty.is_reflexive);
+        let recursor = recursors.get(&ty.head.name);
         recursor.is_some_and(|recursor| recursor.num_indices == ty.num_indices)
             && ty.num_nested as usize == nested
-            && ty.is_rec == occurs.anywhere
+            && ty.is_rec == is_rec
             && reflexive
     })
-}
-
-struct Occurrences {
-    /// A constructor has an argument whose type mentions a type of the block.
-    anywhere: bool,
-    /// Such an argument is itself a function.
-    under_pi: bool,
-}
-
-/// Follows the definitions in Lean's `inductive.cpp`, which look at the terms as
-/// they are, without reducing anything.
-fn occurrences(module: &Module, block: &InductiveBlock) -> Occurrences {
-    let names: Vec<NameId> = block.types.iter().map(|ty| ty.head.name).collect();
-    let mut known = HashMap::new();
-    let mut found = Occurrences { anywhere: false, under_pi: false };
-    for ctor in &block.ctors {
-        let mut rest = ctor.head.ty;
-        while let Expr::Pi { ty, body, .. } = module.expr(rest) {
-            if mentions(module, ty, &names, &mut known) {
-                found.anywhere = true;
-                found.under_pi |= matches!(module.expr(ty), Expr::Pi { .. });
-            }
-            rest = body;
-        }
-    }
-    found
-}
-
-/// Whether a term contains one of the constants. Shared subterms are visited
-/// once.
-fn mentions(
-    module: &Module,
-    term: ExprId,
-    names: &[NameId],
-    known: &mut HashMap<ExprId, bool>,
-) -> bool {
-    let mut stack = vec![term];
-    while let Some(&top) = stack.last() {
-        if known.contains_key(&top) {
-            stack.pop();
-            continue;
-        }
-        let children: [Option<ExprId>; 3] = match module.expr(top) {
-            Expr::App(left, right) => [Some(left), Some(right), None],
-            Expr::Lam { ty, body, .. } | Expr::Pi { ty, body, .. } => [Some(ty), Some(body), None],
-            Expr::Let { ty, value, body, .. } => [Some(ty), Some(value), Some(body)],
-            Expr::Proj { value, .. } => [Some(value), None, None],
-            Expr::Const(name, _) => {
-                known.insert(top, names.contains(&name));
-                continue;
-            }
-            // The audit refuses extension nodes in this theory anyway.
-            Expr::BVar(_) | Expr::Sort(_) | Expr::NatLit(_) | Expr::StrLit(_) | Expr::Ext(_) => {
-                known.insert(top, false);
-                continue;
-            }
-        };
-        let open = stack.len();
-        stack.extend(children.into_iter().flatten().filter(|child| !known.contains_key(child)));
-        if stack.len() == open {
-            known.insert(top, children.into_iter().flatten().any(|child| known[&child]));
-        }
-    }
-    known[&term]
 }

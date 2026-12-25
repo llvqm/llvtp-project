@@ -6,7 +6,7 @@ use std::path::Path;
 use llvtp_adversary::attacks::attacks;
 use llvtp_adversary::judge::{answers, llvtp, modules};
 use llvtp_adversary::source::{Draft, Expr, Source};
-use llvtp_adversary::{KINDS, Kind};
+use llvtp_adversary::{KINDS, Kind, case};
 use llvtp_kernel::{CheckOptions, Environment, LoadOptions, Native, Outcome};
 use llvtp_theory::Manifest;
 
@@ -106,26 +106,63 @@ fn answers_are_those_that_were_compared() {
     compare("wrong-proofs.txt", &found);
 }
 
+/// What the program answers if only LLVTP's checker is asked.
+fn run_alone(export: &Path, arguments: &[&str]) -> (Option<i32>, String) {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_llvtp-adversary"))
+        .arg(export)
+        .arg("--alone")
+        .args(arguments)
+        .output()
+        .unwrap();
+    (output.status.code(), String::from_utf8(output.stdout).unwrap())
+}
+
 /// The program must not report success if it did not compare anything.
 #[test]
 fn comparisons_without_cases_are_refused() {
     let run = |arguments: &[&str]| {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_llvtp-adversary"))
-            .arg(fixtures().join("rules-4.37.0.ndjson"))
-            .args(["--alone", "--kind", "universes"])
-            .args(arguments)
-            .output()
-            .unwrap();
-        (output.status.code(), String::from_utf8(output.stdout).unwrap())
+        let arguments = [&["--kind", "universes"], arguments].concat();
+        run_alone(&fixtures().join("rules-4.37.0.ndjson"), &arguments)
     };
     for revision in ["1", "3"] {
         let (code, found) = run(&["--count", "5", "--jobs", "1", "--revision", revision]);
         assert_eq!(code, Some(0));
-        assert!(found.contains("\n5 cases, 0 unexpected differences"), "{found}");
+        assert!(found.contains("\n5 cases, 5 of them decided, 0 unexpected"), "{found}");
         // It has an answer for all of them.
         assert!(!found.contains("???"), "{found}");
     }
     for wrong in [["--jobs", "0"], ["--count", "0"], ["--revision", "0"], ["--revision", "2"]] {
         assert_eq!(run(&wrong), (Some(2), String::new()), "{wrong:?}");
+    }
+}
+
+/// Nor if there are cases, but no answers.
+#[test]
+fn comparisons_without_answers_are_refused() {
+    let text = std::fs::read_to_string(fixtures().join("rules-4.37.0.ndjson")).unwrap();
+    let dir = llvtp4lean::TempDir::new().unwrap();
+    let write = |name: &str, text: String| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    // LLVTP does not know the release, so it cannot read any case.
+    let unknown = write("unknown.ndjson", text.replacen("4.37.0", "4.99.0", 1));
+    assert_eq!(run_alone(&unknown, &["--count", "3"]), (Some(2), String::new()));
+    assert_eq!(run_alone(&dir.path().join("absent"), &[]), (Some(2), String::new()));
+
+    // Some damage cannot be read. If that is all, nothing was compared, but next to
+    // other cases it does no harm.
+    let genuine = fixtures().join("rules-4.37.0.ndjson");
+    let source = Source::new(&text);
+    let is_unreadable = |seed: &u64| {
+        modules(&Manifest::lean4(), &case(&source, Kind::Damage, *seed, 0).export).is_err()
+    };
+    let seed = (0..2000).find(is_unreadable).unwrap().to_string();
+    for (count, code) in [("1", 3), ("30", 0)] {
+        let options = ["--kind", "damage", "--seed", &seed, "--count", count];
+        let (found, text) = run_alone(&genuine, &options);
+        assert_eq!(found, Some(code), "{text}");
+        assert!(text.contains(" 0 unexpected differences"), "{text}");
     }
 }

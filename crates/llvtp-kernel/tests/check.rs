@@ -2,8 +2,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use llvtp_ir::{
-    BinderInfo, Decl, Expr, Head, IrError, LevelId, Library, Limits, Meta, ModuleBuilder, Name,
-    NameId, encode,
+    BinderInfo, Constructor, Decl, Expr, Head, InductiveBlock, InductiveType, IrError, LevelId,
+    Library, Limits, Meta, Module, ModuleBuilder, Name, NameId, Recursor, encode,
 };
 use llvtp_kernel::{
     Backend, Capabilities, CertError, Certificate, CheckOptions, Choice, EnvError, Environment,
@@ -1039,4 +1039,191 @@ fn output_files_appear_only_when_complete() {
         Output::save("/dev/null", b"nothing").unwrap();
     }
     assert!(Output::create(dir.path().join("missing/out")).is_err());
+}
+
+fn lean_meta(version: &str) -> Meta {
+    let manifest = Manifest::lean4();
+    let release = manifest.releases.iter().find(|release| release.version == version).unwrap();
+    Meta {
+        theory: manifest.theory.clone(),
+        theory_revision: release.revision,
+        producer_name: "lean".into(),
+        producer_version: release.version.clone(),
+        producer_commit: release.commit.clone(),
+        ..Meta::default()
+    }
+}
+
+/// Long enough for slow computers, and far too short for what these tests are about:
+/// work that grows with the product of two sizes.
+const SHORT: std::time::Duration = std::time::Duration::from_secs(15);
+
+fn audit_soon(module: &Module, axioms: Option<Vec<PermittedAxiom>>) -> Report {
+    let mut environment = Environment::new(Manifest::lean4(), LoadOptions::default());
+    environment.load_containers(&encode(module)[..]).unwrap();
+    let start = std::time::Instant::now();
+    let options = options(AuditOptions { axioms, required: Vec::new() });
+    let report = run(&environment, &[&Fake::new(Verdict::Accepted)], &options);
+    assert!(start.elapsed() < SHORT, "{:?}", start.elapsed());
+    report
+}
+
+/// The time limit starts with the checkers, so the audit must not take long.
+#[test]
+fn constructors_with_a_common_type_are_audited_soon() {
+    const COUNT: u32 = 5000;
+    const FIELDS: u32 = 100_000;
+    let mut b = ModuleBuilder::new(Limits::default());
+    let mut name = |prefix: NameId, part: &str| {
+        let part = b.string(part).unwrap();
+        b.name(Name::Str(prefix, part)).unwrap()
+    };
+    let own = name(NameId::ANONYMOUS, "Large");
+    let recursor = name(own, "rec");
+    let ctors: Vec<NameId> = (0..COUNT).map(|at| name(own, &format!("c{at}"))).collect();
+    let prop = b.expr(Expr::Sort(LevelId::ZERO)).unwrap();
+    let levels = b.levels(&[]).unwrap();
+    let mut ty = b.expr(Expr::Const(own, levels)).unwrap();
+    for _ in 0..FIELDS {
+        let (name, info) = (NameId::ANONYMOUS, BinderInfo::Default);
+        ty = b.expr(Expr::Pi { name, info, ty: prop, body: ty }).unwrap();
+    }
+    let head = |name, ty| Head { name, level_params: Box::new([]), ty };
+    let block = |num_fields: u32| InductiveBlock {
+        types: Box::new([InductiveType {
+            head: head(own, prop),
+            num_params: 0,
+            num_indices: 0,
+            num_nested: 0,
+            is_rec: false,
+            is_reflexive: false,
+            is_unsafe: false,
+            all: Box::new([own]),
+            ctors: ctors.clone().into(),
+        }]),
+        ctors: (0..COUNT)
+            .zip(&ctors)
+            .map(|(index, &name)| Constructor {
+                head: head(name, ty),
+                inductive: own,
+                index,
+                num_params: 0,
+                num_fields,
+                is_unsafe: false,
+            })
+            .collect(),
+        recursors: Box::new([Recursor {
+            head: head(recursor, prop),
+            num_params: 0,
+            num_indices: 0,
+            num_motives: 1,
+            num_minors: COUNT,
+            rules: Box::new([]),
+            k: false,
+            is_unsafe: false,
+            all: Box::new([own]),
+        }]),
+    };
+    b.add_decl(Decl::Inductive(Box::new(block(FIELDS)))).unwrap();
+    let report = audit_soon(&b.finish(lean_meta("4.37.0")), None);
+    assert_eq!(report.outcome, Outcome::Accepted);
+}
+
+/// A certificate can permit any number of axioms, and so can the options.
+#[test]
+fn many_axioms_are_audited_soon() {
+    const COUNT: usize = 30_000;
+    let mut b = ModuleBuilder::new(Limits::default());
+    let ty = b.expr(Expr::Sort(LevelId::ZERO)).unwrap();
+    let levels = b.levels(&[]).unwrap();
+    let mut all = ty;
+    for at in 0..COUNT {
+        let part = b.string(&format!("a{at}")).unwrap();
+        let name = b.name(Name::Str(NameId::ANONYMOUS, part)).unwrap();
+        let head = Head { name, level_params: Box::new([]), ty };
+        b.add_decl(Decl::Axiom { head, is_unsafe: false }).unwrap();
+        let axiom = b.expr(Expr::Const(name, levels)).unwrap();
+        all = b.expr(Expr::App(all, axiom)).unwrap();
+    }
+    // The first theorem mentions all axioms, and the others mention only that one.
+    for at in 0..COUNT {
+        let part = b.string(&format!("b{at}")).unwrap();
+        let name = b.name(Name::Str(NameId::ANONYMOUS, part)).unwrap();
+        let head = Head { name, level_params: Box::new([]), ty: all };
+        b.add_decl(Decl::Theorem { head, value: ty, all: Box::new([]) }).unwrap();
+        if at == 0 {
+            all = b.expr(Expr::Const(name, levels)).unwrap();
+        }
+    }
+    let module = b.finish(lean_meta("4.37.0"));
+    let permitted = |count: usize| {
+        let entry = |at| PermittedAxiom { name: format!("a{at}"), digest: None };
+        Some((0..count).map(entry).collect())
+    };
+    let report = audit_soon(&module, permitted(200_000));
+    assert_eq!(report.outcome, Outcome::Accepted);
+    let axioms = report.audit.unwrap().axioms;
+    assert_eq!(axioms.len(), COUNT);
+    assert!(axioms.iter().all(|axiom| axiom.permitted && axiom.dependents == COUNT));
+
+    // The first declaration that uses an axiom is named, once for each axiom.
+    let mut environment = Environment::new(Manifest::lean4(), LoadOptions::default());
+    environment.load_containers(&encode(&module)[..]).unwrap();
+    let options = options(AuditOptions { axioms: permitted(COUNT - 2), required: Vec::new() });
+    let report = environment.check(&[&Fake::new(Verdict::Accepted)], &options).unwrap();
+    let expected = [COUNT - 2, COUNT - 1]
+        .map(|at| format!("`b0` depends on `a{at}`, which is not a permitted axiom"));
+    assert_eq!((report.outcome, report.diagnostics), (Outcome::Refused, expected.to_vec()));
+}
+
+/// `llvtp.h` promises that the environment is as before.
+#[test]
+fn a_failed_import_does_not_use_up_the_memory() {
+    // Small modules, so that the memory is nearly full when one does not fit any more.
+    let mut large = Vec::new();
+    for part in 0..1000 {
+        let mut b = ModuleBuilder::new(Limits::default());
+        let ty = b.expr(Expr::Sort(LevelId::ZERO)).unwrap();
+        for at in 0..100 {
+            let text = b.string(&format!("a{part}_{at}")).unwrap();
+            let name = b.name(Name::Str(NameId::ANONYMOUS, text)).unwrap();
+            let head = Head { name, level_params: Box::new([]), ty };
+            b.add_decl(Decl::Axiom { head, is_unsafe: false }).unwrap();
+        }
+        large.extend(encode(&b.finish(lean_meta("4.37.0"))));
+    }
+    let limits = Limits { memory: 16 << 20, ..Limits::default() };
+    let options = LoadOptions { limits, ..LoadOptions::default() };
+    let mut environment = Environment::new(Manifest::lean4(), options);
+    let core = source("core-4.37.0");
+    for _ in 0..2 {
+        let before = environment.library().memory();
+        let error = environment.load_containers(&large[..]).unwrap_err();
+        assert_eq!(environment.library().memory(), before);
+        let expected = IrError::Limit { what: "memory", limit: 16 << 20 };
+        assert!(
+            matches!(&error, EnvError::Load(LoadError::Ir(found)) if *found == expected),
+            "{error}"
+        );
+        environment.load_lean_export(core.as_bytes()).unwrap();
+        run(&environment, &[&Fake::new(Verdict::Accepted)], &CheckOptions::default());
+    }
+}
+
+/// What was imported can be read with the same memory. Checkers need more.
+#[test]
+fn imports_respect_the_memory_for_reading() {
+    let text = source("rules-4.37.0");
+    let mut found = Vec::new();
+    for kilobytes in (3000..9000).step_by(50) {
+        let limits = Limits { memory: kilobytes << 10, ..Limits::default() };
+        let options = LoadOptions { limits, ..LoadOptions::default() };
+        let mut environment = Environment::new(Manifest::lean4(), options);
+        let imported = environment.load_lean_export(text.as_bytes()).is_ok();
+        if imported {
+            environment.check(&[], &CheckOptions::default()).unwrap();
+        }
+        found.push(imported);
+    }
+    assert!(found.starts_with(&[false]) && found.ends_with(&[true]), "{found:?}");
 }

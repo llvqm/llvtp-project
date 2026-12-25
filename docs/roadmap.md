@@ -43,11 +43,28 @@ A review of 0.1.0 found mistakes, which are corrected:
 
 The ABIs, digests and certificates are those of 0.1.0.
 
+## 0.1.2
+
+Not released yet. A file could cause much more work than the
+[limits](lean4-checker.md#limits) say. None of this made a wrong proof pass.
+
+- The audit went through a long type again for each constructor that has it, and through
+  all permitted axioms for each axiom.
+- Finding out what a declaration depends on went through all terms that it shares with
+  others.
+- Universe levels, names and sets of axioms did not count towards any limit.
+- `llvtp term type` did not look at the time while it wrote a large number, and a name with
+  millions of parts ended the program.
+- After a failed import the environment kept the memory that the import had taken, so that
+  the next one could fail as well.
+- `llvtp-adversary` reported success even if there was no answer to compare.
+
+The ABIs, digests and certificates are those of 0.1.0.
+
 ## Later
 
 | Version | Goal |
 |---|---|
-| 0.1.2 | Limits for [all work](lean4-checker.md#limits) that a file can cause |
 | next | QDTS, with a logical framework as a second profile |
 | 1.0 | Long-term compatibility |
 

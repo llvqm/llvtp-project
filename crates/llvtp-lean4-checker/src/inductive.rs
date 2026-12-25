@@ -657,12 +657,13 @@ impl<'c, 'a> Work<'c, 'a> {
 
     /// The universe parameter of recursors into all universes, chosen as Lean
     /// does.
-    fn elimination_param(&mut self) -> Name {
+    fn elimination_param(&mut self) -> Result<Name> {
         let mut text = "u".to_owned();
         for count in 1.. {
+            self.checker.store.step()?;
             let name = self.checker.store.child(Name::ANONYMOUS, &text);
             if !self.block.level_params.contains(&name) {
-                return name;
+                return Ok(name);
             }
             text = format!("u_{count}");
         }
@@ -673,7 +674,7 @@ impl<'c, 'a> Work<'c, 'a> {
         let mut level_params = self.block.level_params.to_vec();
         let mut target = Level::ZERO;
         if into_all {
-            let param = self.elimination_param();
+            let param = self.elimination_param()?;
             level_params.insert(0, param);
             target = self.checker.store.level(LevelNode::Param(param));
         }

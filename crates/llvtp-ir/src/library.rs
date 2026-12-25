@@ -9,12 +9,15 @@ use crate::limits::{Limits, within};
 use crate::module::{DeclKey, Module};
 use crate::term::{DeclId, LinkedId};
 
+/// In ascending order. Declarations that depend on the same axioms mostly share it.
+type AxiomSet = Arc<[LinkedId]>;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Linked {
     key: DeclKey,
     interface: Digest,
-    /// Axioms the declaration depends on, in ascending order.
-    axioms: Arc<[LinkedId]>,
+    /// Axioms the declaration depends on.
+    axioms: AxiomSet,
 }
 
 /// What is known about the declarations of all modules linked so far.
@@ -26,6 +29,8 @@ pub struct Library {
     theory: Option<(String, u32)>,
     decls: Vec<Linked>,
     constants: HashMap<Digest, LinkedId>,
+    /// Size of all different axiom sets, in bytes.
+    axiom_bytes: u64,
     open: bool,
     missing: usize,
 }
@@ -35,7 +40,16 @@ pub struct Library {
 pub struct Mark {
     theory: Option<(String, u32)>,
     len: usize,
+    /// Allocated entries of the two tables.
+    capacity: (usize, usize),
+    axiom_bytes: u64,
     missing: usize,
+}
+
+/// Approximate size of a set that is not shared, in bytes.
+fn set_bytes(set: &[LinkedId]) -> u64 {
+    // The reference counts and what an allocation costs.
+    size_of_val(set) as u64 + 32
 }
 
 impl Library {
@@ -105,7 +119,7 @@ impl Library {
         // A hash table has at least 8 slots for 7 entries.
         let slot = size_of::<(Digest, LinkedId)>() + 1;
         let constants = self.constants.capacity() * slot * 8 / 7;
-        (constants + self.decls.capacity() * size_of::<Linked>()) as u64
+        (constants + self.decls.capacity() * size_of::<Linked>()) as u64 + self.axiom_bytes
     }
 
     /// Adds a module. Its imports must be declared by modules added before,
@@ -162,10 +176,11 @@ impl Library {
                 added.push((name, linked));
             }
         }
-        let axioms = self.axiom_sets(module, digests, &imports, limits)?;
+        let (axioms, axiom_bytes) = self.axiom_sets(module, digests, &imports, limits)?;
 
         self.theory.get_or_insert_with(|| (meta.theory.clone(), meta.theory_revision));
         self.missing += imports.iter().filter(|import| import.is_none()).count();
+        self.axiom_bytes += axiom_bytes;
         self.constants.extend(added);
         self.decls.extend(module.decl_ids().zip(axioms).map(|(id, axioms)| Linked {
             key: DeclKey {
@@ -179,19 +194,21 @@ impl Library {
         Ok(LinkedId(len32(first)))
     }
 
+    /// The axioms that each declaration depends on, and the size of the sets that
+    /// are new.
     fn axiom_sets(
         &self,
         module: &Module,
         digests: &ModuleDigests,
         imports: &[Option<LinkedId>],
         limits: &Limits,
-    ) -> Result<Vec<Arc<[LinkedId]>>, IrError> {
+    ) -> Result<(Vec<AxiomSet>, u64), IrError> {
         let first = self.decls.len();
-        let empty: Arc<[LinkedId]> = Arc::new([]);
-        let mut work = 0u64;
-        let mut out: Vec<Arc<[LinkedId]>> = Vec::with_capacity(module.decls().len());
+        let empty: AxiomSet = Arc::new([]);
+        let (mut work, mut bytes) = (0u64, 0u64);
+        let mut out: Vec<AxiomSet> = Vec::with_capacity(module.decls().len());
         for id in module.decl_ids() {
-            let mut set = Arc::clone(&empty);
+            let mut sets: Vec<&AxiomSet> = Vec::new();
             for dep in digests.deps(id) {
                 let other = match *dep {
                     Dep::Local(id) => &out[id.index()],
@@ -200,39 +217,61 @@ impl Library {
                         None => continue,
                     },
                 };
-                if Arc::ptr_eq(&set, other) || other.is_empty() {
-                    continue;
+                if !other.is_empty() {
+                    sets.push(other);
                 }
-                work += (set.len() + other.len()) as u64;
-                if other.iter().all(|axiom| set.binary_search(axiom).is_ok()) {
-                    continue;
-                }
-                let mut union = [&set[..], &other[..]].concat();
-                union.sort_unstable();
+            }
+            // Most dependencies share their sets.
+            sets.sort_unstable_by_key(|set| Arc::as_ptr(set).addr());
+            sets.dedup_by(|one, other| Arc::ptr_eq(one, other));
+            let largest = sets.iter().copied().max_by_key(|set| set.len()).unwrap_or(&empty);
+            let is_axiom = matches!(module.decl(id), Decl::Axiom { .. });
+            let mut union = Vec::new();
+            if sets.len() > 1 || is_axiom {
+                let total: u64 = sets.iter().map(|set| set.len() as u64).sum();
+                work += total * u64::from(sets.len().max(1).ilog2() + 1);
+                within("closure work", work, limits.closure_work)?;
+                sets.iter().for_each(|set| union.extend_from_slice(set));
+                // This merges parts that are already in order.
+                union.sort();
                 union.dedup();
-                // Reuse the dependency's set when it already is the union.
-                set = if union.len() == other.len() { Arc::clone(other) } else { union.into() };
+                if is_axiom {
+                    // Dependencies come first, so `id` is the largest element.
+                    union.push(LinkedId(len32(first + id.index())));
+                }
             }
-            within("closure work", work, limits.closure_work)?;
-            if matches!(module.decl(id), Decl::Axiom { .. }) {
-                // Dependencies come first, so `id` is the largest element.
-                set = [&set[..], &[LinkedId(len32(first + id.index()))]].concat().into();
-            }
+            let set = if union.len() <= largest.len() {
+                Arc::clone(largest)
+            } else {
+                bytes += set_bytes(&union);
+                within("memory", self.memory() + bytes, limits.memory)?;
+                union.into()
+            };
             out.push(set);
         }
-        Ok(out)
+        Ok((out, bytes))
     }
 
     /// The present state, to return to with [`rollback`](Self::rollback).
     pub fn mark(&self) -> Mark {
-        Mark { theory: self.theory.clone(), len: self.decls.len(), missing: self.missing }
+        Mark {
+            theory: self.theory.clone(),
+            len: self.decls.len(),
+            capacity: (self.decls.capacity(), self.constants.capacity()),
+            axiom_bytes: self.axiom_bytes,
+            missing: self.missing,
+        }
     }
 
-    /// Forgets all modules that were linked since. A module without declarations
-    /// counts as well, because it decides which theory the others must have.
+    /// Forgets all modules that were linked since, and gives back their memory. A
+    /// module without declarations counts as well, because it decides which theory
+    /// the others must have.
     pub fn rollback(&mut self, mark: Mark) {
         self.decls.truncate(mark.len);
+        self.decls.shrink_to(mark.capacity.0);
         self.constants.retain(|_, id| id.index() < mark.len);
+        self.constants.shrink_to(mark.capacity.1);
+        self.axiom_bytes = mark.axiom_bytes;
         self.theory = mark.theory;
         self.missing = mark.missing;
     }

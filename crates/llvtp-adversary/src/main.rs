@@ -33,7 +33,9 @@ leanchecker and nanoda say about them, and lists the differences.
   --save DIR                         Write the files that are shown
   --case N                           Print one case and end
 
-Exit status: 0 no unexpected difference, 1 unexpected differences, 2 usage error.
+Exit status: 0 no unexpected difference, 1 unexpected differences, 2 usage error
+or an export that LLVTP cannot read, 3 no answer for more than half of the cases
+of a kind, so that too little was compared.
 ";
 
 /// The revisions that LLVTP's checker knows. It has no answer for others.
@@ -118,6 +120,16 @@ struct Totals {
     /// what was changed.
     differences: BTreeMap<(bool, &'static str, String), Vec<u64>>,
     unexpected: usize,
+    /// By kind, the number of cases and of those that every checker decided.
+    decided: BTreeMap<&'static str, [usize; 2]>,
+}
+
+impl Totals {
+    /// Whether so many cases were decided that the result says something. Single
+    /// cases are too much work, or cannot be read.
+    fn is_enough(&self) -> bool {
+        self.decided.values().all(|[cases, decided]| decided * 2 >= *cases)
+    }
 }
 
 fn main() -> ExitCode {
@@ -125,12 +137,19 @@ fn main() -> ExitCode {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     };
-    let sources: Vec<Source> = (args.exports.iter())
-        .map(|path| match std::fs::read_to_string(path) {
-            Ok(text) => Source::new(&text),
-            Err(error) => panic!("{path}: {error}"),
-        })
-        .collect();
+    let manifest = Manifest::lean4();
+    let mut sources = Vec::new();
+    for path in &args.exports {
+        let text = std::fs::read_to_string(path).map_err(|error| error.to_string());
+        // If it cannot be read as it is, no case that is made from it can.
+        match text.and_then(|text| modules(&manifest, &text).map(|_| Source::new(&text))) {
+            Ok(source) => sources.push(source),
+            Err(error) => {
+                eprintln!("{path}: {error}");
+                return ExitCode::from(2);
+            }
+        }
+    }
     let make = |number: u64| {
         let kind = args.kinds[number as usize % args.kinds.len()];
         let source = &sources[number as usize / args.kinds.len() % sources.len()];
@@ -148,7 +167,6 @@ fn main() -> ExitCode {
             nanoda: Nanoda::new(find(&args.nanoda)).unwrap(),
         }
     });
-    let manifest = Manifest::lean4();
     let (next, totals) = (AtomicU64::new(0), Mutex::new(Totals::default()));
     let start = Instant::now();
     let names: HashMap<usize, &str> =
@@ -174,6 +192,9 @@ fn main() -> ExitCode {
         let letters: String = answers.iter().map(Answer::letter).collect();
         let name = names[&(kind as usize)];
         let mut totals = totals.lock().unwrap();
+        let [cases, decided] = totals.decided.entry(name).or_default();
+        *cases += 1;
+        *decided += usize::from(answers.iter().all(Answer::is_decided));
         *totals.answers.entry((name, case.wrong, letters.clone())).or_default() += 1;
         if matches!(answers[0], Answer::Rejected(_)) {
             *totals.reasons.entry(pattern(answers[0].reason())).or_default() += 1;
@@ -220,9 +241,17 @@ fn main() -> ExitCode {
         println!("{:8} {mark} {note}: {place}, such as case {}", cases.len(), cases[0]);
     }
     let seconds = start.elapsed().as_secs_f64();
+    let decided: usize = totals.decided.values().map(|[_, decided]| decided).sum();
     println!(
-        "\n{} cases, {} unexpected differences, {seconds:.0} s",
+        "\n{} cases, {decided} of them decided, {} unexpected differences, {seconds:.0} s",
         args.count, totals.unexpected
     );
-    if totals.unexpected == 0 { ExitCode::SUCCESS } else { ExitCode::from(1) }
+    if totals.unexpected > 0 {
+        ExitCode::from(1)
+    } else if !totals.is_enough() {
+        eprintln!("too few cases were decided to compare the answers");
+        ExitCode::from(3)
+    } else {
+        ExitCode::SUCCESS
+    }
 }

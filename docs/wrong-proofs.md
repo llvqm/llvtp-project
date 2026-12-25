@@ -153,7 +153,9 @@ cargo run --release -p llvtp-adversary -- tests/fixtures/rules-4.37.0.ndjson --c
 
 This makes 1000 cases of all kinds, asks all three checkers and lists the differences.
 `--alone` asks only LLVTP's checker, which needs no toolchain. `--kind`, `--case` and
-`--save` look at single cases, and any export of Lean can be the source of the damage.
+`--save` look at single cases, and any export of Lean can be the source of the damage. The
+exit status is only 0 if at least half of the cases of each kind were decided by all
+checkers that were asked, because a comparison without answers shows nothing.
 
 `cargo test` asks all checkers about the attacks and 300 random cases, if the toolchains
 are installed. Without them it still checks that LLVTP's checker gives the same answers

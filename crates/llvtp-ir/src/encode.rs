@@ -1,6 +1,8 @@
 use crate::decode::container_len;
 use crate::digest::sha256;
 use crate::layout::{self, Sink, len32};
+use crate::library::Library;
+use crate::limits::within;
 use crate::module::{Meta, Module};
 use crate::term::{ExprId, LevelId, NameId, StrId};
 use crate::{ABI_VERSION, IR_VERSION, IrError, Limits};
@@ -97,10 +99,17 @@ pub fn encode(module: &Module) -> Vec<u8> {
 }
 
 /// Like [`encode`], but fails if a reader with these limits would refuse the
-/// container because of its size.
-pub fn encode_within(module: &Module, limits: &Limits) -> Result<Vec<u8>, IrError> {
+/// container because of its size. The library is the reader's after it has linked
+/// the module.
+pub fn encode_within(
+    module: &Module,
+    library: &Library,
+    limits: &Limits,
+) -> Result<Vec<u8>, IrError> {
     let bytes = encode(module);
-    container_len(&bytes, limits)?;
+    let len = container_len(&bytes, limits)?;
+    within("memory", module.memory_with(len), limits.memory)?;
+    within("memory", library.memory() + module.memory(), limits.memory)?;
     Ok(bytes)
 }
 

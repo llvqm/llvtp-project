@@ -20,8 +20,10 @@ pub struct Limits {
     /// estimated from entry counts rather than measured, and checked before
     /// tables are built.
     pub memory: u64,
-    /// Term nodes visited while computing dependency closures. Declarations
-    /// share subterms, so this can exceed `exprs`.
+    /// Work for finding out what the declarations of a module depend on, counted
+    /// in visits to a term. Declarations share subterms, so this can exceed `exprs`.
+    /// The default takes about ten seconds. All of Mathlib as one module would need
+    /// less than half of it.
     pub closure_work: u64,
 }
 
@@ -35,7 +37,7 @@ impl Default for Limits {
             decls: 1 << 24,
             list_len: 1 << 16,
             memory: 1 << 30,
-            closure_work: 1 << 33,
+            closure_work: 1 << 31,
         }
     }
 }

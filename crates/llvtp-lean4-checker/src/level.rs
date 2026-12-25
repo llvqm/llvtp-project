@@ -12,17 +12,12 @@ impl Store<'_> {
         self.level(LevelNode::Succ(level))
     }
 
-    fn succ_times(&mut self, level: Level, count: u32) -> Level {
-        (0..count).fold(level, |level, _| self.succ(level))
-    }
-
-    /// Splits off all outer successors and counts them.
-    fn offset(&self, level: Level) -> (Level, u32) {
-        let (mut level, mut count) = (level, 0);
-        while let LevelNode::Succ(below) = self.level_node(level) {
-            (level, count) = (below, count + 1);
+    fn succ_times(&mut self, mut level: Level, count: u32) -> Result<Level> {
+        for _ in 0..count {
+            self.step()?;
+            level = self.succ(level);
         }
-        (level, count)
+        Ok(level)
     }
 
     /// The number that the level is written as, if it is one.
@@ -163,6 +158,7 @@ impl Store<'_> {
             return Ok(false);
         }
         for (&left, &right) in left.iter().zip(right.iter()) {
+            self.step()?;
             if !self.same_level(left, right)? {
                 return Ok(false);
             }
@@ -202,8 +198,9 @@ impl Store<'_> {
         Ok(false)
     }
 
-    /// A total order in which a level is directly followed by its successor.
-    fn is_before(&self, mut left: Level, mut right: Level) -> bool {
+    /// A total order in which a level is directly followed by its successor. Adds
+    /// the number of comparisons to `work`.
+    fn is_before(&self, mut left: Level, mut right: Level, work: &mut usize) -> bool {
         let rank = |node| match node {
             LevelNode::Zero => 0,
             LevelNode::Succ(_) => 1,
@@ -212,6 +209,7 @@ impl Store<'_> {
             LevelNode::Param(_) => 4,
         };
         loop {
+            *work += 1;
             let ((l, l_count), (r, r_count)) = (self.offset(left), self.offset(right));
             if l == r {
                 return l_count < r_count;
@@ -246,7 +244,7 @@ impl Store<'_> {
             LevelNode::IMax(left, right) => {
                 let (left, right) = (self.normal(left)?, self.normal(right)?);
                 let new = self.imax(left, right)?;
-                return Ok(self.succ_times(new, count));
+                return self.succ_times(new, count);
             }
             LevelNode::Max(left, right) => (left, right),
         };
@@ -257,15 +255,17 @@ impl Store<'_> {
             let part = self.normal(part)?;
             self.max_arguments(part, &mut arguments)?;
         }
+        let mut work = 0;
         arguments.sort_by(|&left, &right| {
             if left == right {
                 std::cmp::Ordering::Equal
-            } else if self.is_before(left, right) {
+            } else if self.is_before(left, right, &mut work) {
                 std::cmp::Ordering::Less
             } else {
                 std::cmp::Ordering::Greater
             }
         });
+        self.steps(work)?;
         // Numerals come first. Only the largest counts, and not even that if
         // something else has at least as many successors.
         let numerals = arguments.iter().take_while(|&&level| self.numeral(level).is_some()).count();
@@ -289,7 +289,7 @@ impl Store<'_> {
         }
         let mut result = None;
         for &level in kept.iter().rev() {
-            let level = self.succ_times(level, count);
+            let level = self.succ_times(level, count)?;
             result = Some(match result {
                 None => level,
                 Some(result) => self.max(level, result),

@@ -43,6 +43,11 @@ impl Answer {
         }
     }
 
+    /// Whether a checker decided. Without that, there is nothing to compare.
+    pub fn is_decided(&self) -> bool {
+        matches!(self, Self::Accepted | Self::Rejected(_))
+    }
+
     pub fn reason(&self) -> &str {
         match self {
             Self::Accepted => "",

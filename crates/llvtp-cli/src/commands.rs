@@ -110,7 +110,8 @@ fn import(mut args: Args) -> Result<bool> {
     let mut files = Files::new(&manifest, options, [&input]);
     let mut modules = 0;
     while let Some(Loaded { module, .. }) = files.next_module(&mut library)? {
-        let bytes = encode_within(&module, &limits).map_err(|error| in_file(&output, error))?;
+        let bytes =
+            encode_within(&module, &library, &limits).map_err(|error| in_file(&output, error))?;
         out.write_all(&bytes).map_err(|error| in_file(&output, error))?;
         modules += 1;
     }

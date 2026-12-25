@@ -549,3 +549,83 @@ fn bad_inductive_types_are_rejected() {
     };
     assert_eq!(judge(&given), wrong("T", "unknown constant T.rec"));
 }
+
+/// `Level.succ` applied so often to a level.
+fn successors(b: &mut ModuleBuilder, level: LevelId, count: usize) -> LevelId {
+    (0..count).fold(level, |level, _| b.level(Level::Succ(level)).unwrap())
+}
+
+fn level_param(b: &mut ModuleBuilder, name: &str) -> (NameId, LevelId) {
+    let text = b.string(name).unwrap();
+    let name = b.name(Name::Str(NameId::ANONYMOUS, text)).unwrap();
+    (name, b.level(Level::Param(name)).unwrap())
+}
+
+fn definition(b: &mut ModuleBuilder, name: &str, params: &[NameId], ty: ExprId, value: ExprId) {
+    let text = b.string(name).unwrap();
+    let name = b.name(Name::Str(NameId::ANONYMOUS, text)).unwrap();
+    let head = Head { name, level_params: params.into(), ty };
+    let (hints, safety) = (llvtp_ir::Hints::Abbrev, llvtp_ir::Safety::Safe);
+    let all = Box::new([name]);
+    b.add_decl(Decl::Definition { head, value, hints, safety, all }).unwrap();
+}
+
+/// They take as much memory as terms, and a small file can need any number of them.
+#[test]
+fn levels_count_as_terms() {
+    const LARGE: usize = 2000;
+    let usual = Options { threads: 1, ..Options::new(3) };
+    let few = Options { terms: 100_000, ..usual.clone() };
+    let params = |b: &mut ModuleBuilder| -> Vec<(NameId, LevelId)> {
+        (0..100).map(|at| level_param(b, &format!("u{at}"))).collect()
+    };
+
+    // `c.{u} : Type (u + 2000)`, used with 100 different levels.
+    let mut b = ModuleBuilder::new(Limits::default());
+    let (u, level) = level_param(&mut b, "u");
+    let large = successors(&mut b, level, LARGE);
+    let larger = b.level(Level::Succ(large)).unwrap();
+    let [ty, value] = [larger, large].map(|level| b.expr(Expr::Sort(level)).unwrap());
+    definition(&mut b, "c", &[u], ty, value);
+    let used = params(&mut b);
+    let prop = b.expr(Expr::Sort(LevelId::ZERO)).unwrap();
+    let info = BinderInfo::Default;
+    let truth = b.expr(Expr::BVar(0)).unwrap();
+    let mut value =
+        b.expr(Expr::Pi { name: NameId::ANONYMOUS, info, ty: prop, body: truth }).unwrap();
+    for &(_, level) in &used {
+        let text = b.string("c").unwrap();
+        let name = b.name(Name::Str(NameId::ANONYMOUS, text)).unwrap();
+        let levels = b.levels(&[level]).unwrap();
+        let ty = b.expr(Expr::Const(name, levels)).unwrap();
+        value = b.expr(Expr::Pi { name: NameId::ANONYMOUS, info, ty, body: value }).unwrap();
+    }
+    let used: Vec<NameId> = used.into_iter().map(|(name, _)| name).collect();
+    definition(&mut b, "equation", &used, prop, value);
+    let instances = program(&[b.finish(llvtp_ir::Meta::default())]);
+
+    // The maximum of 100 levels plus 2000, in two orders. To compare them, the
+    // checker writes every part of the maximum with its 2000 successors.
+    let mut b = ModuleBuilder::new(Limits::default());
+    let used = params(&mut b);
+    let [left, right] = [false, true].map(|reverse| {
+        let mut levels: Vec<LevelId> = used.iter().map(|&(_, level)| level).collect();
+        if reverse {
+            levels.reverse();
+        }
+        let all = levels[1..]
+            .iter()
+            .fold(levels[0], |all, &level| b.level(Level::Max(level, all)).unwrap());
+        successors(&mut b, all, LARGE)
+    });
+    let right = b.level(Level::Succ(right)).unwrap();
+    let [ty, value] = [right, left].map(|level| b.expr(Expr::Sort(level)).unwrap());
+    let used: Vec<NameId> = used.into_iter().map(|(name, _)| name).collect();
+    definition(&mut b, "equation", &used, ty, value);
+    let maximum = program(&[b.finish(llvtp_ir::Meta::default())]);
+
+    for program in [instances, maximum] {
+        assert_eq!(program.check(&usual), Outcome::Correct);
+        assert_eq!(unfinished(&program, &few), TOO_MANY);
+    }
+}
