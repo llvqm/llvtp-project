@@ -69,9 +69,10 @@ static llvtp_env *load(uint32_t format, llvtp_buf data) {
 }
 
 static void check_arguments(void) {
-    uint32_t major = 9, minor = 9;
+    /* In a variable, because GCC warns about `minor >= 0`. */
+    uint32_t major = 9, minor = 9, needed = LLVTP_ABI_MINOR;
     CHECK(llvtp_abi_version_v1(&major, &minor) == LLVTP_OK);
-    CHECK(major == LLVTP_ABI_MAJOR && minor >= LLVTP_ABI_MINOR);
+    CHECK(major == LLVTP_ABI_MAJOR && minor >= needed);
     CHECK(llvtp_abi_version_v1(NULL, &minor) == LLVTP_E_ARGUMENT);
 
     llvtp_str name;
