@@ -43,11 +43,44 @@ A review of 0.1.0 found mistakes, which are corrected:
 
 The ABIs, digests and certificates are those of 0.1.0.
 
+## 0.1.2
+
+Not released yet. A file could cause much more work than the
+[limits](lean4-checker.md#limits) say. None of this made a wrong proof pass.
+
+- The audit went through a long type again for each constructor that has it, and through
+  all permitted axioms for each axiom.
+- Finding out what a declaration depends on went through all terms that it shares with
+  others.
+- Universe levels, names and sets of axioms did not count towards any limit.
+- `llvtp term type` did not look at the time while it wrote a large number, and a name with
+  millions of parts ended the program.
+- After a failed import the environment kept the memory that the import had taken, so that
+  the next one could fail as well.
+- `llvtp-adversary` reported success even if there was no answer to compare.
+
+Other mistakes were found in 0.1.1:
+
+- LLVTP's own checker had [another gap](theory-abi.md#checkers): the reserved name `_nested` for
+  an inductive type with parameters. No false statement is known to follow from it.
+- It also rejected a library in which `Quot` comes before `Eq`, although the order of their
+  modules says nothing.
+- The audit accepted it if a type that is nested in others was called reflexive and is not.
+- `llvtp-adversary` ended with a panic if an export lacks what it makes programs of, and with
+  `--alone` it showed the answer of LLVTP's checker as if the others had given it, too.
+
+**One rule has changed.** `llvtp certificate` and `Certificate::validate` refuse a certificate
+if none of its checkers [would be enough](theory-abi.md#certificates) for a check today. In
+0.1.1 they accepted it and left it to the reader to notice. This concerns certificates that
+only name nanoda, or only LLVTP's own checker of version 0.1.0 or 0.1.1. Checkers with gaps
+are still [not revoked](theory-abi.md#revocation), so next to another checker they do no harm.
+
+The ABIs and digests are those of 0.1.0, and so is the format of certificates.
+
 ## Later
 
 | Version | Goal |
 |---|---|
-| 0.1.2 | Limits for [all work](lean4-checker.md#limits) that a file can cause |
 | next | QDTS, with a logical framework as a second profile |
 | 1.0 | Long-term compatibility |
 

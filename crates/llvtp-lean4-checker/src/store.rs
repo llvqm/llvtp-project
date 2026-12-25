@@ -198,6 +198,9 @@ struct Terms {
 /// About as many limbs as fit into the memory for one term, with all that is
 /// remembered about it.
 const TERM_LIMBS: usize = 8;
+/// The same for the levels in a list, and for the bytes of a text.
+const TERM_LEVELS: usize = 16;
+const TERM_BYTES: usize = 32;
 /// About as many operations on limbs as take the time of one step.
 const LIMB_STEPS: usize = 64;
 
@@ -255,12 +258,36 @@ impl Terms {
     }
 }
 
+/// What is known about a level.
+#[derive(Debug, Clone, Copy)]
+struct LevelFacts {
+    has_param: bool,
+    /// The level without its outer successors, and how many there are.
+    base: Level,
+    count: u32,
+}
+
+/// Facts about a new level.
+fn level_facts(node: LevelNode, own: Level, of: impl Fn(Level) -> LevelFacts) -> LevelFacts {
+    let plain = |has_param| LevelFacts { has_param, base: own, count: 0 };
+    match node {
+        LevelNode::Zero => plain(false),
+        LevelNode::Param(_) => plain(true),
+        LevelNode::Succ(below) => {
+            let below = of(below);
+            LevelFacts { count: below.count + 1, ..below }
+        }
+        LevelNode::Max(left, right) | LevelNode::IMax(left, right) => {
+            plain(of(left).has_param || of(right).has_param)
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct Layer {
     terms: Terms,
     levels: Table<LevelNode>,
-    /// Whether a level has parameters.
-    level_params: Vec<bool>,
+    level_facts: Vec<LevelFacts>,
     lists: Table<Arc<[Level]>>,
     names: Table<NameNode>,
     texts: Table<Arc<str>>,
@@ -272,7 +299,7 @@ impl Layer {
     fn clear(&mut self) {
         self.terms.clear();
         self.levels.clear();
-        self.level_params.clear();
+        self.level_facts.clear();
         self.lists.clear();
         self.names.clear();
         self.texts.clear();
@@ -302,8 +329,8 @@ pub(crate) struct Store<'a> {
     own: Layer,
     pub meter: Meter<'a>,
     term_limit: usize,
-    /// The size of all big numbers that were made, in terms.
-    number_terms: usize,
+    /// The size of everything else that was made, in terms.
+    other_terms: usize,
     /// For one walk over a term at a time.
     pub walk: Memo,
     pub free_count: u32,
@@ -352,10 +379,10 @@ impl BaseBuilder {
             let facts = node_facts(
                 node,
                 |term| layer.terms.facts[term.0 as usize],
-                |level| layer.level_params[level.0 as usize],
+                |level| layer.level_facts[level.0 as usize].has_param,
                 |list| {
                     let list = &layer.lists.items[list.0 as usize];
-                    list.iter().any(|level| layer.level_params[level.0 as usize])
+                    list.iter().any(|level| layer.level_facts[level.0 as usize].has_param)
                 },
             );
             layer.terms.add(at, node, facts)
@@ -381,19 +408,12 @@ impl BaseBuilder {
     }
 
     pub fn level(&mut self, node: LevelNode) -> Level {
-        let id = self.0.levels.intern(0, node);
-        if self.0.level_params.len() < self.0.levels.items.len() {
-            let has = |level: Level| self.0.level_params[level.0 as usize];
-            self.0.level_params.push(match node {
-                LevelNode::Zero => false,
-                LevelNode::Param(_) => true,
-                LevelNode::Succ(level) => has(level),
-                LevelNode::Max(left, right) | LevelNode::IMax(left, right) => {
-                    has(left) || has(right)
-                }
-            });
+        let level = Level(self.0.levels.intern(0, node));
+        if self.0.level_facts.len() < self.0.levels.items.len() {
+            let facts = level_facts(node, level, |part| self.0.level_facts[part.0 as usize]);
+            self.0.level_facts.push(facts);
         }
-        Level(id)
+        level
     }
 
     pub fn levels(&mut self, list: &[Level]) -> Levels {
@@ -479,13 +499,21 @@ macro_rules! entry {
     }};
 }
 
-/// Finds or adds an entry of a table that continues another one.
+/// Finds or adds an entry of a table that continues another one. If it is new, it
+/// counts as `$size` terms.
 macro_rules! intern {
-    ($self:ident, $table:ident, $item:expr) => {{
+    ($self:ident, $table:ident, $item:expr, $size:expr) => {{
         let item = $item;
         match $self.base.$table.ids.get(&item) {
             Some(&id) => id,
-            None => $self.own.$table.intern($self.base.$table.items.len(), item),
+            None => {
+                let known = $self.own.$table.items.len();
+                let id = $self.own.$table.intern($self.base.$table.items.len(), item);
+                if $self.own.$table.items.len() > known {
+                    $self.other_terms += $size;
+                }
+                id
+            }
         }
     }};
 }
@@ -498,7 +526,7 @@ impl<'a> Store<'a> {
             own: Layer::default(),
             meter,
             term_limit,
-            number_terms: 0,
+            other_terms: 0,
             walk: Memo::default(),
             free_count: 0,
             fresh_names: 0,
@@ -508,7 +536,7 @@ impl<'a> Store<'a> {
     /// Forgets everything that the base does not have.
     pub fn clear(&mut self) {
         self.own.clear();
-        self.number_terms = 0;
+        self.other_terms = 0;
         self.free_count = 0;
         self.fresh_names = 0;
     }
@@ -516,14 +544,19 @@ impl<'a> Store<'a> {
     /// To be asked at every step of a recursion.
     #[inline(always)]
     pub fn step(&mut self) -> Result<()> {
-        self.meter.step(self.own.terms.nodes.len() + self.number_terms, self.term_limit)
+        self.meter.step(self.own.terms.nodes.len() + self.other_terms, self.term_limit)
     }
 
-    /// Counts work with big numbers, whose cost is given in operations on limbs. To
-    /// be called when it is done.
+    /// Counts work that takes as long as this many steps. To be called when it is
+    /// done.
+    pub fn steps(&mut self, steps: usize) -> Result<()> {
+        self.meter.charge(steps, self.own.terms.nodes.len() + self.other_terms, self.term_limit)
+    }
+
+    /// Like [`steps`](Self::steps) for work with big numbers, whose cost is given in
+    /// operations on limbs.
     pub fn charge(&mut self, limb_steps: usize) -> Result<()> {
-        let terms = self.own.terms.nodes.len() + self.number_terms;
-        self.meter.charge(limb_steps / LIMB_STEPS, terms, self.term_limit)
+        self.steps(limb_steps / LIMB_STEPS)
     }
 
     #[inline]
@@ -644,25 +677,28 @@ impl<'a> Store<'a> {
         *entry!(self, levels, level)
     }
 
+    fn level_facts(&self, level: Level) -> LevelFacts {
+        let (id, start) = (level.0 as usize, self.base.level_facts.len());
+        if id < start { self.base.level_facts[id] } else { self.own.level_facts[id - start] }
+    }
+
     pub fn level_has_param(&self, level: Level) -> bool {
-        let (id, start) = (level.0 as usize, self.base.level_params.len());
-        if id < start { self.base.level_params[id] } else { self.own.level_params[id - start] }
+        self.level_facts(level).has_param
+    }
+
+    /// Splits off all outer successors and counts them.
+    pub fn offset(&self, level: Level) -> (Level, u32) {
+        let LevelFacts { base, count, .. } = self.level_facts(level);
+        (base, count)
     }
 
     pub fn level(&mut self, node: LevelNode) -> Level {
-        let id = intern!(self, levels, node);
-        if self.own.level_params.len() < self.own.levels.items.len() {
-            let has = match node {
-                LevelNode::Zero => false,
-                LevelNode::Param(_) => true,
-                LevelNode::Succ(level) => self.level_has_param(level),
-                LevelNode::Max(left, right) | LevelNode::IMax(left, right) => {
-                    self.level_has_param(left) || self.level_has_param(right)
-                }
-            };
-            self.own.level_params.push(has);
+        let level = Level(intern!(self, levels, node, 1));
+        if self.own.level_facts.len() < self.own.levels.items.len() {
+            let facts = level_facts(node, level, |part| self.level_facts(part));
+            self.own.level_facts.push(facts);
         }
-        Level(id)
+        level
     }
 
     pub fn list(&self, levels: Levels) -> &Arc<[Level]> {
@@ -670,7 +706,8 @@ impl<'a> Store<'a> {
     }
 
     pub fn levels(&mut self, list: Arc<[Level]>) -> Levels {
-        Levels(intern!(self, lists, list))
+        let size = 1 + list.len() / TERM_LEVELS;
+        Levels(intern!(self, lists, list, size))
     }
 
     pub fn name_node(&self, name: Name) -> NameNode {
@@ -678,7 +715,7 @@ impl<'a> Store<'a> {
     }
 
     pub fn name(&mut self, node: NameNode) -> Name {
-        Name(intern!(self, names, node))
+        Name(intern!(self, names, node, 1))
     }
 
     /// A name that is different from all others.
@@ -704,7 +741,7 @@ impl<'a> Store<'a> {
     }
 
     pub fn text(&mut self, text: &str) -> Text {
-        Text(intern!(self, texts, Arc::from(text)))
+        Text(intern!(self, texts, Arc::from(text), 1 + text.len() / TERM_BYTES))
     }
 
     pub fn text_str(&self, text: Text) -> &Arc<str> {
@@ -715,11 +752,8 @@ impl<'a> Store<'a> {
         match value.small() {
             Some(value) => self.term(Node::Nat(value)),
             None => {
-                let (limbs, known) = (value.limbs(), self.own.nats.items.len());
-                let id = BigNat(intern!(self, nats, value.into()));
-                if self.own.nats.items.len() > known {
-                    self.number_terms += limbs.div_ceil(TERM_LIMBS);
-                }
+                let size = value.limbs().div_ceil(TERM_LIMBS);
+                let id = BigNat(intern!(self, nats, value.into(), size));
                 self.term(Node::BigNat(id))
             }
         }
@@ -727,6 +761,12 @@ impl<'a> Store<'a> {
 
     pub fn big_nat(&self, id: BigNat) -> &Nat {
         entry!(self, nats, id)
+    }
+
+    /// The decimal digits of a number.
+    pub fn digits(&mut self, id: BigNat) -> Result<String> {
+        let value = Arc::clone(entry!(self, nats, id));
+        value.to_decimal(|limbs| self.charge(limbs))
     }
 
     pub fn display(&self, name: Name) -> String {

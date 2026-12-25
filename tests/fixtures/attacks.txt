@@ -217,4 +217,5 @@ quotient with another equality: R Quot: needs the usual definition of Eq
 two declarations in one: - line 27: record with two payloads at line 1 column 126
 reserved name: R _nested.Rose: uses the reserved prefix _nested
 reserved name in a type: R _nested.OverIndex: uses the reserved prefix _nested
+reserved name of a type with parameters: R _nested.Left: uses the reserved prefix _nested
 only the type of quotients: R Quot: needs the usual definition of Eq

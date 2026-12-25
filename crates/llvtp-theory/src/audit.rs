@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 use llvtp_ir::{Decl, Digest, Expr, Library, LinkedId, Module, ModuleDigests};
@@ -160,31 +160,38 @@ const MAX_VIOLATIONS: usize = 1000;
 pub struct Auditor<'a> {
     manifest: &'a Manifest,
     options: &'a AuditOptions,
-    permitted: Vec<PermittedAxiom>,
+    /// Permitted axioms with the digests that are given for them.
+    permitted: HashMap<String, Vec<Digest>>,
     violations: Vec<Violation>,
     /// The theory is not the manifest's, so nothing else can be judged.
     foreign: bool,
     empty: bool,
     primitives: BTreeSet<String>,
     uses: BTreeMap<LinkedId, AxiomUse>,
-    /// Axioms that some declaration depends on without permission.
-    reported: HashSet<LinkedId>,
+    /// For every declaration, how many others depend on it if it is an axiom, and
+    /// whether the first of those is to be reported.
+    dependents: Vec<(usize, bool)>,
     required: Vec<Option<LinkedId>>,
 }
 
 impl<'a> Auditor<'a> {
     pub fn new(manifest: &'a Manifest, options: &'a AuditOptions) -> Self {
-        let defaults = || manifest.permitted_by_default().collect();
+        let entries = options.axioms.clone();
+        let entries = entries.unwrap_or_else(|| manifest.permitted_by_default().collect());
+        let mut permitted: HashMap<String, Vec<Digest>> = HashMap::new();
+        for PermittedAxiom { name, digest } in entries {
+            permitted.entry(name).or_default().extend(digest);
+        }
         Self {
             manifest,
             options,
-            permitted: options.axioms.clone().unwrap_or_else(defaults),
+            permitted,
             violations: Vec::new(),
             foreign: false,
             empty: true,
             primitives: BTreeSet::new(),
             uses: BTreeMap::new(),
-            reported: HashSet::new(),
+            dependents: Vec::new(),
             required: vec![None; options.required.len()],
         }
     }
@@ -234,7 +241,9 @@ impl<'a> Auditor<'a> {
                 self.violation(Violation::ForeignTerm { kind });
             }
         }
-        for decl in module.decls() {
+        let has_types = module.decls().iter().any(|decl| matches!(decl, Decl::Inductive(_)));
+        let terms = has_types.then(|| inductive::Terms::new(module));
+        for (number, decl) in (1..).zip(module.decls()) {
             let name = || module.display_name(decl.name());
             if !manifest.declarations.iter().any(|known| known == decl.kind()) {
                 self.violation(Violation::ForeignDeclaration { name: name(), kind: decl.kind() });
@@ -242,8 +251,8 @@ impl<'a> Auditor<'a> {
             if decl.is_unsafe() {
                 self.violation(Violation::Unsafe { name: name() });
             }
-            if let Decl::Inductive(block) = decl
-                && !inductive::data_fits(module, block)
+            if let (Decl::Inductive(block), Some(terms)) = (decl, &terms)
+                && !inductive::data_fits(module, terms, number, block)
             {
                 self.violation(Violation::InductiveData { name: name() });
             }
@@ -271,46 +280,56 @@ impl<'a> Auditor<'a> {
             }
         }
 
+        self.dependents.resize(library.len(), (0, false));
         for id in module.decl_ids() {
             if let Decl::Axiom { .. } = module.decl(id) {
                 let name = module.display_name(module.decl(id).name());
                 self.axiom(name, digests.decl(id).semantic_closure, number, first.offset(id));
             }
         }
+        // Many declarations share the same set. It is enough to look at it twice.
+        let mut sets: HashMap<*const [LinkedId], (&[LinkedId], usize)> = HashMap::new();
         for id in module.decl_ids() {
             let linked = first.offset(id);
-            for &axiom in library.axioms(linked) {
-                if axiom == linked {
-                    continue;
-                }
-                let used = self.uses.get_mut(&axiom).expect("axiom sets contain only axioms");
-                used.dependents += 1;
-                if !used.permitted && self.reported.insert(axiom) {
-                    let name = used.name.clone();
+            let axioms = library.axioms(linked);
+            // The set of an axiom is its own and contains it.
+            let is_axiom = matches!(module.decl(id), Decl::Axiom { .. });
+            let others = if is_axiom { &axioms[..axioms.len() - 1] } else { axioms };
+            let (_, count) = sets.entry(std::ptr::from_ref(others)).or_insert((others, 0));
+            *count += 1;
+            if *count > 1 {
+                continue;
+            }
+            for &axiom in others {
+                if std::mem::take(&mut self.dependents[axiom.index()].1) {
+                    let name = self.uses[&axiom].name.clone();
                     let used_by = module.display_name(module.decl(id).name());
                     self.violation(Violation::Axiom { name, used_by });
                 }
             }
         }
+        for (axioms, count) in sets.into_values() {
+            axioms.iter().for_each(|axiom| self.dependents[axiom.index()].0 += count);
+        }
     }
 
     fn axiom(&mut self, name: String, digest: Digest, revision: u32, id: LinkedId) {
-        let entries: Vec<_> = self.permitted.iter().filter(|entry| entry.name == name).collect();
-        let given: Vec<Digest> = entries.iter().filter_map(|entry| entry.digest).collect();
+        let given = self.permitted.get(&name);
         let pins: Vec<Digest> = (self.manifest.pins(Role::Axiom, revision))
             .filter(|pin| pin.name == name)
             .map(|pin| pin.digest)
             .collect();
-        let pinned = !given.is_empty() || !pins.is_empty();
-        let matches = if given.is_empty() {
-            pins.is_empty() || pins.contains(&digest)
-        } else {
-            given.iter().all(|given| *given == digest)
+        let pinned = given.is_some_and(|given| !given.is_empty()) || !pins.is_empty();
+        let matches = match given {
+            Some(given) if !given.is_empty() => given.iter().all(|given| *given == digest),
+            _ => pins.is_empty() || pins.contains(&digest),
         };
-        let permitted = !entries.is_empty() && matches;
-        if !entries.is_empty() && !matches {
+        let is_known = given.is_some();
+        let permitted = is_known && matches;
+        if is_known && !matches {
             self.violation(Violation::AxiomStatement { name: name.clone(), found: digest });
         }
+        self.dependents[id.index()].1 = !permitted;
         self.uses.insert(id, AxiomUse { name, digest, dependents: 0, permitted, pinned });
     }
 
@@ -337,8 +356,13 @@ impl<'a> Auditor<'a> {
         if !self.violations.is_empty() {
             return Err(self.violations);
         }
+        let dependents = &self.dependents;
+        let counted = |(id, axiom): (LinkedId, AxiomUse)| AxiomUse {
+            dependents: dependents[id.index()].0,
+            ..axiom
+        };
         Ok(AuditReport {
-            axioms: self.uses.into_values().collect(),
+            axioms: self.uses.into_iter().map(counted).collect(),
             primitives: self.primitives.into_iter().collect(),
         })
     }

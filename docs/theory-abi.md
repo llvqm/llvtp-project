@@ -122,9 +122,10 @@ it. The manifest lists the known ones. Some do no harm, others let a false state
 through. In both cases the checker is not enough alone, but its answer is still worth
 something next to a checker without gaps: it can only make the result stricter.
 
-Version 0.1.0 of LLVTP's own checker has two. It accepts a quotient type without the usual
-equality, and in the type of an inductive type it accepts names that begin with
-`_nested`, which Lean reserves. No false statement is known to follow from either.
+Two releases of LLVTP's own checker have some. They accept names that begin with `_nested`,
+which Lean reserves: 0.1.0 and 0.1.1 as the name of an inductive type with parameters, and
+0.1.0 also in the type of an inductive type. 0.1.0 accepts a quotient type without the usual
+equality as well. No false statement is known to follow from any of this.
 
 It is not a gap if a checker recognizes two equal terms or levels as equal where the
 reference implementation overlooks it. [LLVTP's own checker](lean4-checker.md#how-it-follows-lean)
@@ -165,9 +166,12 @@ unused-axiom sha256:… sorryAx
 The revision after a checker is the one whose rules it follows. The format is frozen
 since ABI 1.0. It contains no date or host, so the same check gives the same
 certificate.
-Validating one repeats the audit with exactly the listed axioms and makes sure
-that it names a checker and that none has been revoked since. It does not check proofs
-again.
+
+Validating one repeats the audit with exactly the listed axioms and makes sure that none of
+its checkers has been revoked since. It does not check proofs again. As for a check, one of
+the checkers has to implement the revision without known gaps. If a gap becomes known
+later, a certificate that names no other checker does not count any more. As for a check,
+`--allow-other-revision` permits it, and then the gaps are shown.
 
 **A certificate is a record, not evidence.** It is not signed, and anyone can
 write one. Use it to avoid repeating your own checks.
@@ -182,6 +186,6 @@ That also hits certificates of modules that an unaffected checker accepted as we
 checker that accepts false statements can therefore get a gap instead, as long as it is
 useful next to others. This was decided for nanoda 0.4.17, 0.4.19 and 0.4.31, which accept
 [a proof of `False`](wrong-proofs.md#a-proof-of-false-that-nanoda-accepts). LLVTP 0.1.0 let
-version 0.4.31 stand alone for revision 1. **A certificate from then that names no other checker
-still applies**, but `llvtp certificate` says that none of its checkers implements the
-revision. Check such modules again.
+version 0.4.31 stand alone for revision 1. A certificate from then that names no other
+checker [does not count any more](#certificates). Check such modules again. **LLVTP 0.1.1
+still accepted these certificates** and only printed a line about it.

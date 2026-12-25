@@ -45,21 +45,21 @@ Reaching a limit makes a check inconclusive. It is never a rejection.
 |---|---|
 | time | `--timeout`; one operation on large numbers is not interrupted and can take a few seconds |
 | nesting | 512 MiB of stack for each of up to 8 threads |
-| terms made for one declaration | 67 million; a number with more than 64 bits counts as one term for every 64 bytes |
+| terms made for one declaration | 67 million; universe levels, names, lists, texts and numbers with more than 64 bits count as well, large ones as several terms |
 | size of a computed number | 1 MiB; 128 MiB in Lean |
 | digits of a literal | 262,144 |
 
 There is no answer after the time is over, not even if one was found.
 
-**Some work is not covered yet.** A file that is made for it can take much more time or
-memory than these limits say. None of this makes a wrong proof pass:
+**The limits are high.** They leave room for Mathlib, and so they do for a file that is
+made to cause work:
 
-- `--timeout` begins with the checker. The [audit](theory-abi.md#audit) before it has no
-  time limit. A file of 2 MB with 10,000 constructors that share one long type took 26
-  seconds.
-- `llvtp term type` writes large numbers of the answer in decimal digits, and does not look
-  at the time meanwhile. One number with 8 million binary digits took 29 seconds.
-- Universe levels do not count as terms. A file of 6 MB made the checker use 5 GB.
+- `--timeout` begins with the checker. Reading a module and the
+  [audit](theory-abi.md#audit) come before it. Their time grows with the size of the file,
+  except for finding out what each declaration depends on, which has a limit of about ten
+  seconds for each module.
+- 67 million terms or levels take about 5 GB, and up to 8 declarations are checked at the
+  same time.
 
 For files from someone you do not trust, limit the time and memory of the whole process as
 well.

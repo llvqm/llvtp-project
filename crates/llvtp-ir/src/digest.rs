@@ -325,14 +325,39 @@ fn decl_digests<const SEMANTIC: bool>(
         .unzip()
 }
 
+/// For every term, one that mentions the same constants and that is no larger, or
+/// nothing if there are none. Most terms only wrap another one in this sense, so
+/// fewer have to be visited.
+fn cores(module: &Module) -> Vec<Option<ExprId>> {
+    let mut cores: Vec<Option<ExprId>> = Vec::with_capacity(module.exprs().len());
+    for (at, &expr) in (0..).zip(module.exprs()) {
+        let own = matches!(expr, Expr::Const(..) | Expr::Proj { .. });
+        let mut core = own.then_some(ExprId(at));
+        module.tables.for_each_child(expr, |child| {
+            core = match (core, cores[child.index()]) {
+                (None, other) | (other, None) => other,
+                (Some(core), Some(other)) if core == other => Some(core),
+                _ => Some(ExprId(at)),
+            };
+        });
+        cores.push(core);
+    }
+    cores
+}
+
+/// Each dependency is sorted and hashed twice, which takes about as long as this
+/// many visits to a term.
+const DEP_WORK: u64 = 32;
+
 fn dependencies(module: &Module, limits: &Limits) -> Result<Vec<Box<[Dep]>>, IrError> {
-    let mut work = 0u64;
+    let (mut work, mut memory) = (0u64, module.memory());
+    let cores = cores(module);
     let mut seen = vec![u32::MAX; module.exprs().len()];
     let mut stack = Vec::new();
     let mut all = Vec::with_capacity(module.decls().len());
     for id in module.decl_ids() {
         let mut deps = Vec::new();
-        stack.extend(module.decl(id).roots());
+        stack.extend(module.decl(id).roots().into_iter().filter_map(|root| cores[root.index()]));
         while let Some(expr) = stack.pop() {
             if std::mem::replace(&mut seen[expr.index()], id.0) == id.0 {
                 continue;
@@ -347,14 +372,19 @@ fn dependencies(module: &Module, limits: &Limits) -> Result<Vec<Box<[Dep]>>, IrE
                 }
             }
             module.tables.for_each_child(expr, |child| {
-                if seen[child.index()] != id.0 {
+                if let Some(child) = cores[child.index()]
+                    && seen[child.index()] != id.0
+                {
                     stack.push(child);
                 }
             });
         }
-        within("closure work", work, limits.closure_work)?;
         deps.sort_unstable();
         deps.dedup();
+        work += deps.len() as u64 * DEP_WORK;
+        memory += size_of_val(&deps[..]) as u64;
+        within("closure work", work, limits.closure_work)?;
+        within("memory", memory, limits.memory)?;
         all.push(deps.into_boxed_slice());
     }
     Ok(all)

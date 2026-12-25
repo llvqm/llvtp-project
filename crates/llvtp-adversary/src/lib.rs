@@ -39,7 +39,19 @@ pub struct Case {
     pub wrong: bool,
 }
 
-/// Makes a case. The same numbers always give the same case.
+/// A constant that cases of a kind may need and that the source does not have. Damage
+/// only needs what is there.
+pub fn missing(source: &Source, kind: Kind) -> Option<&'static str> {
+    let has = |path: &&str| source.name(path).and_then(|name| source.declaring(name)).is_some();
+    match kind {
+        Kind::Damage => None,
+        Kind::Programs => programs::needed().find(|path| !has(path)),
+        Kind::Universes => universes::NEEDED.into_iter().find(|path| !has(path)),
+    }
+}
+
+/// Makes a case. The same numbers always give the same case. Nothing may be
+/// [`missing`] from the source.
 pub fn case(source: &Source, kind: Kind, seed: u64, number: u64) -> Case {
     let mut random = Random::new(seed, number);
     let mut draft = Draft::new(source);

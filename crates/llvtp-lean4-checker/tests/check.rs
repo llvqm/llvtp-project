@@ -48,6 +48,7 @@ fn answers_are_those_of_lean() {
         ("core-4.36.0", None, None),
         ("core-4.37.0", None, None),
         ("rules-4.37.0", None, None),
+        ("nested-4.37.0", None, None),
         ("witness-acc-intro", None, None),
         ("witness-acc-theorem", None, Some(("accTheorem", same))),
         ("witness-partial-eta", Some(("partialEta", same)), None),
@@ -120,9 +121,28 @@ fn quotients_need_equality() {
             assert_eq!(modules.len(), count);
             assert_eq!(check(&modules, revision), Outcome::Correct);
         }
-        let (modules, _) = import(&export(false), usize::MAX).unwrap();
+        // Quot does not mention Eq, so a library can also have them the other way round.
+        let swapped = |text: &str| {
+            let (mut modules, _) = import(text, 1).unwrap();
+            modules.reverse();
+            check(&modules, revision)
+        };
+        assert_eq!(swapped(&export(true)), Outcome::Correct);
+
         let expected = wrong("Quot", "needs the usual definition of Eq");
+        let (modules, _) = import(&export(false), usize::MAX).unwrap();
         assert_eq!(check(&modules, revision), expected);
+        // It is still compared if it comes later. This one has the type of its constructor.
+        let other = eq.unwrap();
+        let types = other.find("\"types\":").unwrap();
+        let ty = |text: &str| {
+            let start = text.find("\"type\":").unwrap();
+            text[start..].split(['}', ',']).next().unwrap().to_owned()
+        };
+        let changed = other[types..].replace(&ty(&other[types..]), &ty(other));
+        let other = export(true).replace(other, &format!("{}{changed}", &other[..types]));
+        assert_ne!(other, export(true));
+        assert_eq!(swapped(&other), expected);
     }
 }
 
@@ -143,7 +163,7 @@ fn recorded_properties_are_compared() {
         "isReflexive",
         "k",
     ];
-    let sources = ["witness-prop-eta", "witness-acc-intro"].map(fixture);
+    let sources = ["witness-prop-eta", "witness-acc-intro", "nested-4.37.0"].map(fixture);
     for source in &sources {
         for line in source.lines().filter(|line| line.starts_with("{\"inductive\"")) {
             for key in keys.map(|key| format!("\"{key}\":")) {
@@ -164,7 +184,7 @@ fn recorded_properties_are_compared() {
             }
         }
     }
-    assert!(noticed > 100, "{noticed}");
+    assert!(noticed > 400, "{noticed}");
 }
 
 /// An inductive type to be written down in a few words. Terms are written like
@@ -371,7 +391,9 @@ fn judge(given: &Given<'_>) -> Outcome {
     writer.builder.add_decl(Decl::Inductive(Box::new(block))).unwrap();
     let meta = modules[0].meta().clone();
     modules.push(writer.builder.finish(meta));
-    check(&modules, 3)
+    let outcome = check(&modules, 3);
+    assert_eq!(check(&modules, 1), outcome, "the revisions differ");
+    outcome
 }
 
 /// A theorem about two equal things on top of the examples for all rules, proved by
@@ -528,6 +550,15 @@ fn bad_inductive_types_are_rejected() {
             &[(0, "T.mk", "(-> T (Eq@1 T 0 0) T)")],
         ),
         (reserved, 0, &[("_nested.T", "Type")], &[(0, "_nested.T.mk", "_nested.T")]),
+        // Also if the type is applied to its parameters, and without a constructor there is
+        // nothing that Lean looks at.
+        (
+            reserved,
+            1,
+            &[("_nested.T", "(-> Type Type)")],
+            &[(0, "_nested.T.mk", "(-> Type (_nested.T 0))")],
+        ),
+        (missing, 0, &[("_nested.T", "Type")], &[]),
         // In a constructor and in the type itself, of a constant and of a structure.
         (reserved, 0, plain, &[(0, "T.mk", "(-> _nested.a T)")]),
         (reserved, 0, plain, &[(0, "T.mk", "(-> (._nested.a Prop) T)")]),
@@ -548,4 +579,84 @@ fn bad_inductive_types_are_rejected() {
         recursors: &[("T.rec", "Type")],
     };
     assert_eq!(judge(&given), wrong("T", "unknown constant T.rec"));
+}
+
+/// `Level.succ` applied so often to a level.
+fn successors(b: &mut ModuleBuilder, level: LevelId, count: usize) -> LevelId {
+    (0..count).fold(level, |level, _| b.level(Level::Succ(level)).unwrap())
+}
+
+fn level_param(b: &mut ModuleBuilder, name: &str) -> (NameId, LevelId) {
+    let text = b.string(name).unwrap();
+    let name = b.name(Name::Str(NameId::ANONYMOUS, text)).unwrap();
+    (name, b.level(Level::Param(name)).unwrap())
+}
+
+fn definition(b: &mut ModuleBuilder, name: &str, params: &[NameId], ty: ExprId, value: ExprId) {
+    let text = b.string(name).unwrap();
+    let name = b.name(Name::Str(NameId::ANONYMOUS, text)).unwrap();
+    let head = Head { name, level_params: params.into(), ty };
+    let (hints, safety) = (llvtp_ir::Hints::Abbrev, llvtp_ir::Safety::Safe);
+    let all = Box::new([name]);
+    b.add_decl(Decl::Definition { head, value, hints, safety, all }).unwrap();
+}
+
+/// They take as much memory as terms, and a small file can need any number of them.
+#[test]
+fn levels_count_as_terms() {
+    const LARGE: usize = 2000;
+    let usual = Options { threads: 1, ..Options::new(3) };
+    let few = Options { terms: 100_000, ..usual.clone() };
+    let params = |b: &mut ModuleBuilder| -> Vec<(NameId, LevelId)> {
+        (0..100).map(|at| level_param(b, &format!("u{at}"))).collect()
+    };
+
+    // `c.{u} : Type (u + 2000)`, used with 100 different levels.
+    let mut b = ModuleBuilder::new(Limits::default());
+    let (u, level) = level_param(&mut b, "u");
+    let large = successors(&mut b, level, LARGE);
+    let larger = b.level(Level::Succ(large)).unwrap();
+    let [ty, value] = [larger, large].map(|level| b.expr(Expr::Sort(level)).unwrap());
+    definition(&mut b, "c", &[u], ty, value);
+    let used = params(&mut b);
+    let prop = b.expr(Expr::Sort(LevelId::ZERO)).unwrap();
+    let info = BinderInfo::Default;
+    let truth = b.expr(Expr::BVar(0)).unwrap();
+    let mut value =
+        b.expr(Expr::Pi { name: NameId::ANONYMOUS, info, ty: prop, body: truth }).unwrap();
+    for &(_, level) in &used {
+        let text = b.string("c").unwrap();
+        let name = b.name(Name::Str(NameId::ANONYMOUS, text)).unwrap();
+        let levels = b.levels(&[level]).unwrap();
+        let ty = b.expr(Expr::Const(name, levels)).unwrap();
+        value = b.expr(Expr::Pi { name: NameId::ANONYMOUS, info, ty, body: value }).unwrap();
+    }
+    let used: Vec<NameId> = used.into_iter().map(|(name, _)| name).collect();
+    definition(&mut b, "equation", &used, prop, value);
+    let instances = program(&[b.finish(llvtp_ir::Meta::default())]);
+
+    // The maximum of 100 levels plus 2000, in two orders. To compare them, the
+    // checker writes every part of the maximum with its 2000 successors.
+    let mut b = ModuleBuilder::new(Limits::default());
+    let used = params(&mut b);
+    let [left, right] = [false, true].map(|reverse| {
+        let mut levels: Vec<LevelId> = used.iter().map(|&(_, level)| level).collect();
+        if reverse {
+            levels.reverse();
+        }
+        let all = levels[1..]
+            .iter()
+            .fold(levels[0], |all, &level| b.level(Level::Max(level, all)).unwrap());
+        successors(&mut b, all, LARGE)
+    });
+    let right = b.level(Level::Succ(right)).unwrap();
+    let [ty, value] = [right, left].map(|level| b.expr(Expr::Sort(level)).unwrap());
+    let used: Vec<NameId> = used.into_iter().map(|(name, _)| name).collect();
+    definition(&mut b, "equation", &used, ty, value);
+    let maximum = program(&[b.finish(llvtp_ir::Meta::default())]);
+
+    for program in [instances, maximum] {
+        assert_eq!(program.check(&usual), Outcome::Correct);
+        assert_eq!(unfinished(&program, &few), TOO_MANY);
+    }
 }

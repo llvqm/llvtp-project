@@ -104,12 +104,16 @@ impl Module {
 
     /// Approximate memory that building this module and its digests took.
     pub fn memory(&self) -> u64 {
+        self.memory_with(self.tables.strings.iter().map(|string| string.len() as u64).sum())
+    }
+
+    /// The same if there are this many bytes besides what is counted by number.
+    pub(crate) fn memory_with(&self, bytes: u64) -> u64 {
         let tables = &self.tables;
         let symbols = tables.strings.len() + tables.names.len() + tables.levels.len();
         let decls = self.constants.len() + self.imports.len();
-        let bytes: usize = tables.strings.iter().map(|string| string.len()).sum();
-        let [terms, symbols, decls, bytes] =
-            [tables.exprs.len(), symbols, decls, bytes].map(|count| count as u64);
+        let [terms, symbols, decls] =
+            [tables.exprs.len(), symbols, decls].map(|count| count as u64);
         crate::limits::module_memory(terms, symbols, decls, bytes)
     }
 

@@ -181,6 +181,9 @@ Terms of the export that are not needed at the moment go to a temporary file. Wh
 stays in memory is one module, the names of the export, and about 200 bytes for
 each constant.
 
+What was imported can be read again with the same limit. Checking needs more, because
+the modules are prepared for the checkers meanwhile.
+
 It does not cover
 
 - **the external checkers.** They hold everything at once and need more than LLVTP.

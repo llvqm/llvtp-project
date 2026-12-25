@@ -43,6 +43,11 @@ impl Answer {
         }
     }
 
+    /// Whether a checker decided. Without that, there is nothing to compare.
+    pub fn is_decided(&self) -> bool {
+        matches!(self, Self::Accepted | Self::Rejected(_))
+    }
+
     pub fn reason(&self) -> &str {
         match self {
             Self::Accepted => "",
@@ -62,6 +67,19 @@ impl From<Verdict> for Answer {
             Verdict::Inconclusive(reason) => Self::Unknown(reason),
         }
     }
+}
+
+/// The checkers in the order of their answers. If only the first is asked, there is only
+/// one answer.
+pub const CHECKERS: [&str; 3] = ["llvtp", "lean", "nanoda"];
+
+/// The answers with their reasons, one line for each checker that was asked.
+pub fn details(answers: &[Answer]) -> String {
+    let line = |(name, answer): (&&str, &Answer)| {
+        let reason: String = answer.reason().chars().take(300).collect();
+        format!("    {name}: {} {}\n", answer.letter(), reason.replace('\n', " "))
+    };
+    CHECKERS.iter().zip(answers).map(line).collect()
 }
 
 /// The modules in an export, as LLVTP stores them.
@@ -170,8 +188,9 @@ impl Others {
 }
 
 /// How the answers of LLVTP, Lean and nanoda differ, and whether this is a known
-/// difference that cannot make a wrong proof look right.
-pub fn difference(wrong: bool, answers: &[Answer; 3]) -> Option<(&'static str, bool)> {
+/// difference that cannot make a wrong proof look right. If only LLVTP was asked, there
+/// is nothing to compare, but it may still have accepted something wrong.
+pub fn difference(wrong: bool, answers: &[Answer]) -> Option<(&'static str, bool)> {
     use Answer::{Accepted as A, Rejected as R, Unknown as U, Unreadable as N};
     let flags = |reason: &str| {
         let strict =
@@ -180,7 +199,7 @@ pub fn difference(wrong: bool, answers: &[Answer; 3]) -> Option<(&'static str, b
     };
     Some(match answers {
         _ if wrong && answers.contains(&A) => ("wrong, but accepted", false),
-        [N(_), ..] => return None,
+        [_] | [N(_), ..] => return None,
         [A, A, A] | [R(_), R(_), R(_)] | [U(_), U(_), U(_)] => return None,
         [R(reason), A, _] if flags(reason) => {
             ("only LLVTP compares what is recorded about a type", true)

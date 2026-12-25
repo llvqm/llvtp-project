@@ -8,9 +8,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use llvtp_adversary::judge::{Answer, Others, STACK, difference, llvtp, modules};
+use llvtp_adversary::judge::{Answer, Others, STACK, details, difference, llvtp, modules};
 use llvtp_adversary::source::Source;
-use llvtp_adversary::{KINDS, Kind, case};
+use llvtp_adversary::{KINDS, Kind, case, missing};
 use llvtp_kernel::{LeanChecker, Nanoda, Toolchain};
 use llvtp_theory::Manifest;
 
@@ -20,20 +20,25 @@ Usage: llvtp-adversary EXPORT... [OPTIONS]
 Makes wrong proofs from correct exports, compares what LLVTP's checker,
 leanchecker and nanoda say about them, and lists the differences.
 
-  --kind damage|programs|universes   What to make; may be repeated (default all)
+  --kind damage|programs|universes   What to make; may be repeated (default all);
+                                     only damage needs no certain constants
   --count N                          Number of cases (default 1000)
   --seed N                           Start of the random numbers (default 1)
   --revision N                       Rules to compare: 1 or 3 (default 3)
   --lean VERSION                     Release with leanchecker (default 4.36.0
                                      for revision 1 and 4.37.0 for 3)
   --nanoda VERSION                   Release with nanoda (default 4.37.0)
-  --alone                            Ask only LLVTP's checker
+  --alone                            Ask only LLVTP's checker, and list what it
+                                     accepts although it is certainly wrong
   --jobs N                           Cases at the same time (default 8)
   --all                              Show known differences as well
   --save DIR                         Write the files that are shown
   --case N                           Print one case and end
 
-Exit status: 0 no unexpected difference, 1 unexpected differences, 2 usage error.
+Exit status: 0 no unexpected difference, 1 unexpected differences or something
+wrong that was accepted, 2 usage error or an export that LLVTP cannot read or that
+lacks a constant, 3 no answer for more than half of the cases of a kind, so that too
+little was compared.
 ";
 
 /// The revisions that LLVTP's checker knows. It has no answer for others.
@@ -111,13 +116,23 @@ fn pattern(reason: &str) -> String {
 
 #[derive(Default)]
 struct Totals {
-    /// How often LLVTP, Lean and nanoda gave which answers, by kind.
+    /// How often the checkers gave which answers, by kind.
     answers: BTreeMap<(&'static str, bool, String), usize>,
     reasons: BTreeMap<String, usize>,
     /// The cases with a difference, by whether it is unexpected, what it is and
     /// what was changed.
     differences: BTreeMap<(bool, &'static str, String), Vec<u64>>,
     unexpected: usize,
+    /// By kind, the number of cases and of those that every checker decided.
+    decided: BTreeMap<&'static str, [usize; 2]>,
+}
+
+impl Totals {
+    /// Whether so many cases were decided that the result says something. Single
+    /// cases are too much work, or cannot be read.
+    fn is_enough(&self) -> bool {
+        self.decided.values().all(|[cases, decided]| decided * 2 >= *cases)
+    }
 }
 
 fn main() -> ExitCode {
@@ -125,12 +140,37 @@ fn main() -> ExitCode {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     };
-    let sources: Vec<Source> = (args.exports.iter())
-        .map(|path| match std::fs::read_to_string(path) {
-            Ok(text) => Source::new(&text),
-            Err(error) => panic!("{path}: {error}"),
-        })
-        .collect();
+    let manifest = Manifest::lean4();
+    let mut sources = Vec::new();
+    for path in &args.exports {
+        let text = std::fs::read_to_string(path).map_err(|error| error.to_string());
+        // If it cannot be read as it is, no case that is made from it can.
+        match text.and_then(|text| modules(&manifest, &text).map(|_| Source::new(&text))) {
+            Ok(source) => sources.push(source),
+            Err(error) => {
+                eprintln!("{path}: {error}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let names: HashMap<usize, &str> =
+        KINDS.iter().map(|(kind, name)| (*kind as usize, *name)).collect();
+    for (path, source) in args.exports.iter().zip(&sources) {
+        if source.decls().is_empty() {
+            eprintln!("{path}: it declares nothing");
+            return ExitCode::from(2);
+        }
+        for &kind in &args.kinds {
+            if let Some(constant) = missing(source, kind) {
+                let name = names[&(kind as usize)];
+                eprintln!(
+                    "{path}: `{name}` needs the constant `{constant}`, which is not declared"
+                );
+                eprintln!("`--kind damage` needs none");
+                return ExitCode::from(2);
+            }
+        }
+    }
     let make = |number: u64| {
         let kind = args.kinds[number as usize % args.kinds.len()];
         let source = &sources[number as usize / args.kinds.len() % sources.len()];
@@ -148,11 +188,8 @@ fn main() -> ExitCode {
             nanoda: Nanoda::new(find(&args.nanoda)).unwrap(),
         }
     });
-    let manifest = Manifest::lean4();
     let (next, totals) = (AtomicU64::new(0), Mutex::new(Totals::default()));
     let start = Instant::now();
-    let names: HashMap<usize, &str> =
-        KINDS.iter().map(|(kind, name)| (*kind as usize, *name)).collect();
 
     let work = || loop {
         let number = next.fetch_add(1, Ordering::Relaxed);
@@ -162,18 +199,18 @@ fn main() -> ExitCode {
         let (kind, case) = make(number);
         let answers = match modules(&manifest, &case.export) {
             Ok(modules) => {
-                let own = llvtp(&modules, args.revision);
-                let [lean, nanoda] = match &others {
-                    Some(others) => others.ask(&modules),
-                    None => [own.clone(), own.clone()],
-                };
-                [own, lean, nanoda]
+                let mut answers = vec![llvtp(&modules, args.revision)];
+                answers.extend(others.iter().flat_map(|others| others.ask(&modules)));
+                answers
             }
-            Err(error) => [(); 3].map(|()| Answer::Unreadable(error.clone())),
+            Err(error) => vec![Answer::Unreadable(error); if args.alone { 1 } else { 3 }],
         };
         let letters: String = answers.iter().map(Answer::letter).collect();
         let name = names[&(kind as usize)];
         let mut totals = totals.lock().unwrap();
+        let [cases, decided] = totals.decided.entry(name).or_default();
+        *cases += 1;
+        *decided += usize::from(answers.iter().all(Answer::is_decided));
         *totals.answers.entry((name, case.wrong, letters.clone())).or_default() += 1;
         if matches!(answers[0], Answer::Rejected(_)) {
             *totals.reasons.entry(pattern(answers[0].reason())).or_default() += 1;
@@ -187,10 +224,7 @@ fn main() -> ExitCode {
             continue;
         }
         println!("{note}: {letters} case {number}, {}", case.what);
-        for (name, answer) in ["llvtp", "lean", "nanoda"].iter().zip(&answers) {
-            let reason: String = answer.reason().chars().take(300).collect();
-            println!("    {name}: {} {}", answer.letter(), reason.replace('\n', " "));
-        }
+        print!("{}", details(&answers));
         if let Some(dir) = &args.save {
             std::fs::create_dir_all(dir).unwrap();
             let path = format!("{dir}/{}-{}-{number}.ndjson", args.revision, args.seed);
@@ -205,7 +239,13 @@ fn main() -> ExitCode {
     });
 
     let totals = totals.into_inner().unwrap();
-    println!("\nanswers of llvtp, lean and nanoda (A accepted, R rejected, - unreadable, ? none):");
+    // If only one was asked, nothing may look as if others had agreed.
+    let (asked, found) = if args.alone {
+        ("llvtp alone", "wrong cases accepted")
+    } else {
+        ("llvtp, lean and nanoda", "unexpected differences")
+    };
+    println!("\nanswers of {asked} (A accepted, R rejected, - unreadable, ? none):");
     for ((kind, wrong, letters), count) in &totals.answers {
         let wrong = if *wrong { "certainly wrong" } else { "" };
         println!("{count:8} {letters:4} {kind} {wrong}");
@@ -214,15 +254,23 @@ fn main() -> ExitCode {
     for (reason, count) in &totals.reasons {
         println!("{count:8} {reason}");
     }
-    println!("\ndifferences:");
+    println!("\n{}:", if args.alone { "wrong, but accepted" } else { "differences" });
     for ((unexpected, note, place), cases) in &totals.differences {
         let mark = if *unexpected { "!" } else { " " };
         println!("{:8} {mark} {note}: {place}, such as case {}", cases.len(), cases[0]);
     }
     let seconds = start.elapsed().as_secs_f64();
+    let decided: usize = totals.decided.values().map(|[_, decided]| decided).sum();
     println!(
-        "\n{} cases, {} unexpected differences, {seconds:.0} s",
+        "\n{} cases, {decided} of them decided, {} {found}, {seconds:.0} s",
         args.count, totals.unexpected
     );
-    if totals.unexpected == 0 { ExitCode::SUCCESS } else { ExitCode::from(1) }
+    if totals.unexpected > 0 {
+        ExitCode::from(1)
+    } else if !totals.is_enough() {
+        eprintln!("too few cases were decided to say anything");
+        ExitCode::from(3)
+    } else {
+        ExitCode::SUCCESS
+    }
 }

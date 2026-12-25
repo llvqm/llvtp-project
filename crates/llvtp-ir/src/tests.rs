@@ -423,10 +423,26 @@ fn only_readable_containers_are_written() {
     let module = everything("x");
     let bytes = encode(&module);
     let limits = |bytes: usize| Limits { container_bytes: bytes as u64, ..Limits::default() };
-    assert_eq!(encode_within(&module, &limits(bytes.len())).unwrap(), bytes);
-    let error = encode_within(&module, &limits(bytes.len() - 1)).unwrap_err();
+    let library = Library::new();
+    assert_eq!(encode_within(&module, &library, &limits(bytes.len())).unwrap(), bytes);
+    let error = encode_within(&module, &library, &limits(bytes.len() - 1)).unwrap_err();
     assert!(matches!(error, IrError::Limit { .. }), "{error}");
     assert_eq!(decode(&bytes, &limits(bytes.len() - 1)).unwrap_err(), error);
+
+    // The same for memory. A reader has the container and the module in it, and
+    // then the module and the library.
+    let mut linked = Library::new();
+    link(&mut linked, &module).unwrap();
+    let limits = |memory: u64| Limits { memory, ..Limits::default() };
+    let mut written = 0;
+    for memory in (1000..40_000).step_by(100) {
+        if let Ok(bytes) = encode_within(&module, &linked, &limits(memory)) {
+            let read = decode(&bytes, &limits(memory)).unwrap().module;
+            assert!(linked.memory() + read.memory() <= memory);
+            written += 1;
+        }
+    }
+    assert!((1..390).contains(&written), "{written}");
 }
 
 #[test]
@@ -866,4 +882,121 @@ fn single_terms_have_no_unbound_variables() {
     let open = lam(&mut b, "x", p, outer);
     let error = b.finish_term(meta(), open).unwrap_err();
     assert!(matches!(error, IrError::Invalid { what: "term", .. }), "{error}");
+}
+
+/// Many declarations can share a large term. Those parts of it that mention
+/// nothing are not looked at again for each.
+#[test]
+fn dependencies_in_shared_terms_are_found_once() {
+    let mut b = builder();
+    let prop = prop(&mut b);
+    axiom(&mut b, "P", prop).unwrap();
+    axiom(&mut b, "Q", prop).unwrap();
+    let mut chain = constant(&mut b, "P");
+    for _ in 0..1000 {
+        chain = pi(&mut b, "x", prop, chain);
+    }
+    for at in 0..1000 {
+        axiom(&mut b, &format!("a{at}"), chain).unwrap();
+    }
+    let module = b.finish(meta());
+    let limits = Limits { closure_work: 100_000, ..Limits::default() };
+    let digests = ModuleDigests::compute(&module, &limits).unwrap();
+    let find = |path: &str| module.name_index().find(path).unwrap();
+    assert_eq!(digests.deps(find("a7")), [Dep::Local(find("P"))]);
+}
+
+/// The quick way finds the same as looking at every term.
+#[test]
+fn dependencies_are_complete() {
+    let mut random = 1_u64;
+    let mut next = |below: usize| {
+        random = random.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (random >> 33) as usize % below
+    };
+    let mut b = builder();
+    let prop = prop(&mut b);
+    let zero = b.expr(Expr::BVar(0)).unwrap();
+    let mut terms = vec![prop];
+    for at in 0..300 {
+        for _ in 0..next(20) {
+            let [one, other] = [(); 2].map(|()| terms[terms.len() - 1 - next(terms.len().min(9))]);
+            terms.push(match next(4) {
+                0 => lam(&mut b, "x", one, other),
+                1 => lam(&mut b, "x", one, zero),
+                2 if at > 0 => {
+                    let type_name = name(&mut b, &format!("a{}", next(at)));
+                    b.expr(Expr::Proj { type_name, index: 0, value: one }).unwrap()
+                }
+                _ => b.expr(Expr::App(one, other)).unwrap(),
+            });
+        }
+        axiom(&mut b, &format!("a{at}"), terms[terms.len() - 1]).unwrap();
+        terms.push(constant(&mut b, &format!("a{}", next(at + 1))));
+    }
+    let module = b.finish(meta());
+    let digests = digests(&module);
+    let mut total = 0;
+    for id in module.decl_ids() {
+        let mut expected = std::collections::BTreeSet::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut open = module.decl(id).roots();
+        while let Some(term) = open.pop() {
+            if !seen.insert(term) {
+                continue;
+            }
+            let expr = module.expr(term);
+            if let Expr::Const(name, _) | Expr::Proj { type_name: name, .. } = expr {
+                expected.insert(Dep::Local(module.constants[&name]));
+            }
+            module.tables.for_each_child(expr, |child| open.push(child));
+        }
+        assert!(digests.deps(id).iter().eq(&expected), "{id:?}");
+        total += expected.len();
+    }
+    assert!(total > 1000, "{total}");
+}
+
+/// `count` axioms, and definitions that each depend on one more of them.
+fn growing_sets(count: usize) -> Module {
+    let mut b = builder();
+    let mut value = prop(&mut b);
+    for at in 0..count {
+        axiom(&mut b, &format!("a{at}"), value).unwrap();
+        value = constant(&mut b, &format!("a{at}"));
+    }
+    b.finish(meta())
+}
+
+#[test]
+fn sets_of_axioms_count_as_memory() {
+    let module = growing_sets(2000);
+    let mut library = Library::new();
+    link(&mut library, &module).unwrap();
+    // Each set has all axioms so far.
+    let last = library.find(digests(&module).name(module.decls()[1999].name())).unwrap();
+    assert_eq!(library.axioms(last).len(), 2000);
+    assert!(library.memory() > 2000 * 1000 * 4);
+    let limits = Limits { memory: 4 << 20, ..Limits::default() };
+    let error = Library::new().link(&module, &digests(&module), &limits).unwrap_err();
+    assert_eq!(error, IrError::Limit { what: "memory", limit: 4 << 20 });
+}
+
+/// Otherwise an environment could not be used after a large file was refused.
+#[test]
+fn rollback_gives_memory_back() {
+    let large = growing_sets(1000);
+    for first in [Library::new(), {
+        let mut library = Library::new();
+        link(&mut library, &base(false)).unwrap();
+        library
+    }] {
+        let mut library = first;
+        let (mark, before) = (library.mark(), library.memory());
+        link(&mut library, &large).unwrap();
+        assert!(library.memory() > before + 1000 * 100);
+        library.rollback(mark);
+        assert_eq!(library.memory(), before);
+        link(&mut library, &large).unwrap();
+    }
 }

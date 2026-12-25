@@ -500,6 +500,9 @@ const TEXTS: &[(&str, &str, TextEdit)] = &[
     ("reserved name in a type", "Attack.OverIndex", |text| {
         text.replace(r#""str":"Attack""#, r#""str":"_nested""#)
     }),
+    ("reserved name of a type with parameters", "Attack.Left", |text| {
+        text.replace(r#""str":"Attack""#, r#""str":"_nested""#)
+    }),
     ("only the type of quotients", "Quot", |text| {
         let kept = |line: &&str| {
             !line.contains("inductive")

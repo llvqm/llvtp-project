@@ -53,6 +53,10 @@ Options of `check` and `term`:
   --timeout SECONDS                  Time limit for each checker (default 600)
   --certificate FILE                 Write a certificate if accepted (`check`)
 
+Options of `certificate`:
+  --allow-other-revision             Accept even if no checker that it names
+                                     would have been enough for `check`
+
 Exit status: 0 success, 1 not accepted or different, 2 usage error, 3 other error.
 ";
 

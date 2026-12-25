@@ -89,17 +89,23 @@ impl Nat {
         Self::normal(limbs)
     }
 
-    pub fn to_decimal(&self) -> String {
+    /// The time grows with the square of the size, so `charge` is told about every
+    /// part of the work, in operations on limbs, and can put an end to it.
+    pub fn to_decimal<E>(
+        &self,
+        mut charge: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<String, E> {
         let mut chunks = Vec::new();
         let mut rest = self.clone();
         while !rest.is_zero() {
+            charge(rest.limbs())?;
             chunks.push(rest.divide_by_limb(CHUNK));
         }
         let mut out = chunks.pop().unwrap_or(0).to_string();
         for chunk in chunks.iter().rev() {
             out.push_str(&format!("{chunk:0width$}", width = CHUNK_DIGITS));
         }
-        out
+        Ok(out)
     }
 
     /// Divides in place and returns the remainder.
@@ -364,6 +370,12 @@ mod tests {
         }
     }
 
+    impl Nat {
+        fn digits(&self) -> String {
+            self.to_decimal(|_| Ok::<_, ()>(())).unwrap()
+        }
+    }
+
     /// The remainder by a prime, computed without the functions under test.
     fn residue(value: &Nat) -> u128 {
         const PRIME: u128 = (1 << 61) - 1;
@@ -413,7 +425,7 @@ mod tests {
             let power = Nat::from(2).pow(bits as u64);
             assert_eq!(a.shl(bits), a.mul(&power));
             assert_eq!(a.shr(bits), a.div_rem(&power).0);
-            assert_eq!(Nat::from_decimal(&a.to_decimal()), a);
+            assert_eq!(Nat::from_decimal(&a.digits()), a);
 
             // x + y = (x xor y) + 2 (x and y) = (x or y) + (x and y)
             let (both, either) = (a.bitwise(&b, |a, b| a & b), a.bitwise(&b, |a, b| a | b));
@@ -458,16 +470,16 @@ mod tests {
         for (a, b) in [(0, 0), (1, 0), (0, 7), (7, 7), (u64::MAX, u64::MAX), (u64::MAX, 2)] {
             let (x, y) = (Nat::from(a), Nat::from(b));
             let (a, b) = (u128::from(a), u128::from(b));
-            assert_eq!(x.add(&y).to_decimal(), (a + b).to_string());
-            assert_eq!(x.mul(&y).to_decimal(), (a * b).to_string());
-            assert_eq!(x.sub(&y).to_decimal(), a.saturating_sub(b).to_string());
+            assert_eq!(x.add(&y).digits(), (a + b).to_string());
+            assert_eq!(x.mul(&y).digits(), (a * b).to_string());
+            assert_eq!(x.sub(&y).digits(), a.saturating_sub(b).to_string());
             let (quotient, rest) = x.div_rem(&y);
-            assert_eq!(quotient.to_decimal(), a.checked_div(b).unwrap_or(0).to_string());
-            assert_eq!(rest.to_decimal(), a.checked_rem(b).unwrap_or(a).to_string());
+            assert_eq!(quotient.digits(), a.checked_div(b).unwrap_or(0).to_string());
+            assert_eq!(rest.digits(), a.checked_rem(b).unwrap_or(a).to_string());
         }
         assert_eq!(Nat::from(3).pow(0), Nat::from(1));
         assert_eq!(Nat::default().pow(0), Nat::from(1));
-        assert_eq!(Nat::from(10).pow(40).to_decimal(), format!("1{}", "0".repeat(40)));
+        assert_eq!(Nat::from(10).pow(40).digits(), format!("1{}", "0".repeat(40)));
         assert_eq!((Nat::from(8).bits(), Nat::default().bits()), (4, 0));
     }
 

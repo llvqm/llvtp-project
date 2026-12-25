@@ -158,6 +158,36 @@ fn nanoda_alone_does_not_prove_false() {
     }
 }
 
+/// The program says who gave which answer.
+#[test]
+fn comparisons_name_all_checkers() {
+    if toolchain("4.37.0").is_none() {
+        return;
+    }
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_llvtp-adversary"))
+        .arg(source.join("rules-4.37.0.ndjson"))
+        .args(["--kind", "universes", "--count", "40", "--all"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    for expected in [
+        "\nanswers of llvtp, lean and nanoda (A",
+        " AAA  universes",
+        " RRR  universes",
+        "\ndifferences:\n",
+        " 0 unexpected differences,",
+        // This is a known difference.
+        "only nanoda accepts: RRA case ",
+        "\n    llvtp: R ",
+        "\n    lean: R ",
+        "\n    nanoda: A ",
+    ] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+}
+
 /// These are the first cases of those in `wrong-proofs.txt`.
 #[test]
 fn checkers_agree_on_wrong_proofs() {

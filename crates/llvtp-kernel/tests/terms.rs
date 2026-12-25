@@ -393,3 +393,86 @@ fn malformed_terms_are_refused() {
         assert!(line == 0 || error.line == line, "{error}");
     }
 }
+
+/// `fun (P : Nat → Type) (x : T) (y : P 0) => x y`, where `T` computes to
+/// `P 0 → P (2 ^ bits - 1)`. The type has that number.
+fn with_large_number(export: &str, bits: u64) -> String {
+    let mut terms = Terms::of(export);
+    let mut levels = terms.lines.iter().filter(|line| line.contains("\"il\":")).count();
+    let mut succ = |terms: &mut Terms, level: usize| {
+        let found = terms.lines.iter().find_map(|line| {
+            let record: Value = serde_json::from_str(line).unwrap();
+            (record["succ"].as_u64() == Some(level as u64)).then(|| record["il"].as_u64().unwrap())
+        });
+        found.unwrap_or_else(|| {
+            levels += 1;
+            terms.lines.push(format!("{{\"il\":{levels},\"succ\":{level}}}"));
+            levels as u64
+        })
+    };
+    let one = succ(&mut terms, 0);
+    let two = succ(&mut terms, one as usize);
+    let [nat, rec, shift] = ["Nat", "Nat.rec", "Nat.shiftLeft"].map(|path| terms.name(path));
+    let mut add = |record: String| terms.add(&record);
+    let nat = add(format!("\"const\":{{\"name\":{nat},\"us\":[]}}"));
+    let rec = add(format!("\"const\":{{\"name\":{rec},\"us\":[{two}]}}"));
+    let shift = add(format!("\"const\":{{\"name\":{shift},\"us\":[]}}"));
+    let sort = add(format!("\"sort\":{one}"));
+    let [zero, first, bits] = [0, 1, bits].map(|value| add(format!("\"natVal\":\"{value}\"")));
+    let [b0, b1, b2, b3] = [0, 1, 2, 3].map(|index| add(format!("\"bvar\":{index}")));
+    let mut apply = |function: u64, arguments: &[u64]| {
+        arguments.iter().fold(function, |function, argument| {
+            add(format!("\"app\":{{\"arg\":{argument},\"fn\":{function}}}"))
+        })
+    };
+    let large = apply(shift, &[first, bits]);
+    let at_zero = [b0, b1, b2].map(|family| apply(family, &[zero]));
+    let (at_step, call) = (apply(b3, &[b2]), apply(b1, &[b0]));
+    let mut bind = |kind: &str, ty: u64, body: u64| {
+        add(format!(
+            "\"{kind}\":{{\"binderInfo\":\"default\",\"body\":{body},\"name\":0,\"type\":{ty}}}"
+        ))
+    };
+    let family = bind("forallE", nat, sort);
+    let motive = bind("lam", nat, sort);
+    let step = bind("forallE", at_zero[2], at_step);
+    let step = bind("lam", sort, step);
+    let step = bind("lam", nat, step);
+    let call = bind("lam", at_zero[1], call);
+    let x = {
+        let mut apply = |function: u64, argument: u64| {
+            add(format!("\"app\":{{\"arg\":{argument},\"fn\":{function}}}"))
+        };
+        [motive, at_zero[0], step, large].into_iter().fold(rec, &mut apply)
+    };
+    let mut bind = |ty: u64, body: u64| {
+        add(format!(
+            "\"lam\":{{\"binderInfo\":\"default\",\"body\":{body},\"name\":0,\"type\":{ty}}}"
+        ))
+    };
+    let term = bind(x, call);
+    let term = bind(family, term);
+    terms.text(term)
+}
+
+/// The time for writing a number grows with the square of its size, and counts.
+#[test]
+fn large_numbers_are_not_written_too_late() {
+    let export = source("rules-4.37.0");
+    let environment = environment(&export);
+    let report = accept(&environment);
+    let ask = |bits: u64, timeout: Duration| {
+        let text = with_large_number(&export, bits);
+        let term = environment.read_term(text.as_bytes()).unwrap();
+        environment.check_type(&report, &term, timeout)
+    };
+    let mut text = Vec::new();
+    emit_term(&ask(100, LONG).unwrap(), &mut text).unwrap();
+    let text = String::from_utf8(text).unwrap();
+    assert!(text.contains("\"1267650600228229401496703205375\""), "{text}");
+
+    let start = std::time::Instant::now();
+    let error = ask(8_388_000, Duration::from_secs(1)).unwrap_err();
+    assert!(matches!(&error, TermError::Unfinished(reason) if reason == "out of time"), "{error}");
+    assert!(start.elapsed() < Duration::from_secs(15), "{:?}", start.elapsed());
+}

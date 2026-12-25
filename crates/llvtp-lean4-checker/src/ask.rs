@@ -179,7 +179,9 @@ impl Checker<'_> {
                     if digits.len() > MAX_DIGITS {
                         return limit("a number has too many digits");
                     }
-                    terms.push(store.nat(Nat::from_decimal(digits)));
+                    let number = Nat::from_decimal(digits);
+                    store.charge(number.limbs().saturating_mul(number.limbs()))?;
+                    terms.push(store.nat(number));
                     continue;
                 }
                 Expr::StrLit(text) => Node::Str(store.text(tables.string(text))),
@@ -223,15 +225,15 @@ impl Checker<'_> {
             if stack.len() > before {
                 continue;
             }
-            let written = writer.node(&self.store, node, &done).or_else(cannot_write)?;
+            let written = writer.node(&mut self.store, node, &done)?;
             done.insert(current, written);
         }
-        writer.builder.finish_term(meta, done[&term]).or_else(cannot_write)
+        written(writer.builder.finish_term(meta, done[&term]))
     }
 }
 
-fn cannot_write<T>(error: IrError) -> Result<T> {
-    limit(error.to_string())
+fn written<T>(result: std::result::Result<T, IrError>) -> Result<T> {
+    result.or_else(|error| limit(error.to_string()))
 }
 
 /// Translates terms back into the IR.
@@ -241,30 +243,40 @@ struct Writer {
     levels: HashMap<Level, ir::LevelId>,
 }
 
-type Written<T> = std::result::Result<T, IrError>;
-
 impl Writer {
-    fn name(&mut self, store: &Store<'_>, name: Name) -> Written<ir::NameId> {
-        if let Some(&id) = self.names.get(&name) {
-            return Ok(id);
-        }
-        let written = match store.name_node(name) {
-            NameNode::Anonymous => ir::Name::Anonymous,
-            NameNode::Str(prefix, text) => {
-                let prefix = self.name(store, prefix)?;
-                ir::Name::Str(prefix, self.builder.string(store.text_str(text))?)
+    fn name(&mut self, store: &mut Store<'_>, name: Name) -> Result<ir::NameId> {
+        // The parts that have not been written, last one first.
+        let (mut parts, mut rest) = (Vec::new(), name);
+        let mut prefix = loop {
+            store.step()?;
+            if let Some(&id) = self.names.get(&rest) {
+                break id;
             }
-            NameNode::Num(prefix, number) => ir::Name::Num(self.name(store, prefix)?, number),
-            NameNode::Fresh(_) => unreachable!("only while an inductive type is checked"),
+            parts.push(rest);
+            rest = match store.name_node(rest) {
+                NameNode::Str(prefix, _) | NameNode::Num(prefix, _) => prefix,
+                NameNode::Anonymous => unreachable!("it is known from the start"),
+                NameNode::Fresh(_) => unreachable!("only while an inductive type is checked"),
+            };
         };
-        let id = self.builder.name(written)?;
-        self.names.insert(name, id);
-        Ok(id)
+        for name in parts.into_iter().rev() {
+            let node = match store.name_node(name) {
+                NameNode::Num(_, number) => ir::Name::Num(prefix, number),
+                NameNode::Str(_, text) => {
+                    ir::Name::Str(prefix, written(self.builder.string(store.text_str(text)))?)
+                }
+                NameNode::Anonymous | NameNode::Fresh(_) => unreachable!("stopped above"),
+            };
+            prefix = written(self.builder.name(node))?;
+            self.names.insert(name, prefix);
+        }
+        Ok(prefix)
     }
 
-    fn level(&mut self, store: &Store<'_>, level: Level) -> Written<ir::LevelId> {
+    fn level(&mut self, store: &mut Store<'_>, level: Level) -> Result<ir::LevelId> {
         let mut stack = vec![level];
         while let Some(&current) = stack.last() {
+            store.step()?;
             if self.levels.contains_key(&current) {
                 stack.pop();
                 continue;
@@ -281,14 +293,14 @@ impl Writer {
                 continue;
             }
             let at = |level: Level| self.levels[&level];
-            let written = match node {
+            let node = match node {
                 LevelNode::Zero => ir::Level::Zero,
                 LevelNode::Succ(below) => ir::Level::Succ(at(below)),
                 LevelNode::Max(left, right) => ir::Level::Max(at(left), at(right)),
                 LevelNode::IMax(left, right) => ir::Level::IMax(at(left), at(right)),
                 LevelNode::Param(name) => ir::Level::Param(self.name(store, name)?),
             };
-            let id = self.builder.level(written)?;
+            let id = written(self.builder.level(node))?;
             self.levels.insert(current, id);
         }
         Ok(self.levels[&level])
@@ -297,10 +309,10 @@ impl Writer {
     /// Writes a node whose parts have been written.
     fn node(
         &mut self,
-        store: &Store<'_>,
+        store: &mut Store<'_>,
         node: Node,
         done: &HashMap<Term, ir::ExprId>,
-    ) -> Written<ir::ExprId> {
+    ) -> Result<ir::ExprId> {
         let at = |term: Term| done[&term];
         let (name, info) = (ir::NameId::ANONYMOUS, BinderInfo::Default);
         let expr = match node {
@@ -308,10 +320,10 @@ impl Writer {
             Node::Free(_) => unreachable!("the term is closed"),
             Node::Sort(level) => Expr::Sort(self.level(store, level)?),
             Node::Const(name, levels) => {
-                let list: Vec<ir::LevelId> = (store.list(levels).iter())
+                let list: Vec<ir::LevelId> = (store.list(levels).clone().iter())
                     .map(|&level| self.level(store, level))
-                    .collect::<Written<_>>()?;
-                Expr::Const(self.name(store, name)?, self.builder.levels(&list)?)
+                    .collect::<Result<_>>()?;
+                Expr::Const(self.name(store, name)?, written(self.builder.levels(&list))?)
             }
             Node::App(function, argument) => Expr::App(at(function), at(argument)),
             Node::Lam(ty, body) => Expr::Lam { name, info, ty: at(ty), body: at(body) },
@@ -319,13 +331,13 @@ impl Writer {
             Node::Let(ty, value, body) => {
                 Expr::Let { name, nondep: false, ty: at(ty), value: at(value), body: at(body) }
             }
-            Node::Nat(value) => Expr::NatLit(self.builder.string(&value.to_string())?),
-            Node::BigNat(id) => Expr::NatLit(self.builder.string(&store.big_nat(id).to_decimal())?),
-            Node::Str(text) => Expr::StrLit(self.builder.string(store.text_str(text))?),
+            Node::Nat(value) => Expr::NatLit(written(self.builder.string(&value.to_string()))?),
+            Node::BigNat(id) => Expr::NatLit(written(self.builder.string(&store.digits(id)?))?),
+            Node::Str(text) => Expr::StrLit(written(self.builder.string(store.text_str(text)))?),
             Node::Proj(name, index, value) => {
                 Expr::Proj { type_name: self.name(store, name)?, index, value: at(value) }
             }
         };
-        self.builder.expr(expr)
+        written(self.builder.expr(expr))
     }
 }

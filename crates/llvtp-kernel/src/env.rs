@@ -37,6 +37,13 @@ impl Store {
         self.len += bytes.len() as u64;
         Ok(())
     }
+
+    /// Returns to an earlier length.
+    fn truncate(&mut self, len: u64) {
+        self.len = len;
+        // If this fails, the remains only take up space.
+        let _ = self.file.set_len(len);
+    }
 }
 
 /// A theory profile and modules that are linked to each other. The modules
@@ -166,7 +173,7 @@ impl Environment {
                 // An export with nothing new gives an empty module.
                 if meta.is_none() || !module.decls().is_empty() {
                     // What is stored has to be readable again.
-                    store.append(&encode_within(&module, limits)?)?;
+                    store.append(&encode_within(&module, &self.library, limits)?)?;
                 }
                 meta.get_or_insert_with(|| module.meta().clone());
             }
@@ -176,7 +183,7 @@ impl Environment {
         match result {
             Ok(()) => self.meta = meta,
             Err(_) => {
-                store.len = len;
+                store.truncate(len);
                 self.library.rollback(mark);
             }
         }

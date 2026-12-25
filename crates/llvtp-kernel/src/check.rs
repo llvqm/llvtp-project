@@ -232,15 +232,7 @@ fn qualify_all(
     };
     let decisive = checkers.iter().any(|checker| checker.implements(manifest, revision));
     if !decisive && !options.allow_other_revision {
-        let CertifiedChecker { id, version, revision: followed } = first;
-        let known = manifest.checker(id, version, *followed);
-        let reason = match known {
-            Some(checker) if *followed == revision => {
-                format!("is not enough alone, as it accepts {}", checker.gaps.join(" and "))
-            }
-            _ => format!("follows {} revision {followed}, not {revision}", manifest.theory),
-        };
-        return Err((Outcome::Unsupported, format!("{id} {version} {reason}")));
+        return Err((Outcome::Unsupported, first.shortcoming(manifest, revision)));
     }
     Ok(checkers)
 }

@@ -78,17 +78,23 @@ revisions = [1]
 gaps = ["recursor rules that compute the wrong case", "undeclared universe parameters in the type of an inductive type"]
 
 # The checker in crates/llvtp-lean4-checker, which knows the rules of every
-# revision. Its version is that of LLVTP. The gaps of 0.1.0 were found after its
-# release. No false statement is known to follow from them.
+# revision. Its version is that of LLVTP. The gaps were found after the releases. No
+# false statement is known to follow from them.
 [[checker]]
 id = "llvtp"
 version = "0.1.0"
 revisions = [1, 3]
-gaps = ["it accepts a quotient type without the usual equality", "it accepts the reserved prefix _nested in the type of an inductive type"]
+gaps = ["a quotient type without the usual equality", "the reserved prefix _nested in the type of an inductive type", "the reserved prefix _nested in the name of an inductive type with parameters"]
 
 [[checker]]
 id = "llvtp"
 version = "0.1.1"
+revisions = [1, 3]
+gaps = ["the reserved prefix _nested in the name of an inductive type with parameters"]
+
+[[checker]]
+id = "llvtp"
+version = "0.1.2"
 revisions = [1, 3]
 gaps = []
 
