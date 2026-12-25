@@ -1,0 +1,11 @@
+DECLARE PLUGIN "llvtp-rocq-export.plugin"
+
+{
+
+open Stdarg
+
+}
+
+VERNAC COMMAND EXTEND LlvtpExport CLASSIFIED AS QUERY STATE opaque_access
+| [ "LLVTP" "Export" string(library) string(file) ] -> { Llvtp_export.export library file }
+END

@@ -13,6 +13,9 @@ workspace = true
 [dependencies]
 llvtp-ir.workspace = true
 llvtp-lean4-checker.workspace = true
+llvtp-source.workspace = true
 llvtp-theory.workspace = true
+llvtp4agda.workspace = true
 llvtp4lean.workspace = true
+llvtp4rocq.workspace = true
 serde_json.workspace = true

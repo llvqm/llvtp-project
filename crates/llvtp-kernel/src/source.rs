@@ -4,7 +4,8 @@ use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use llvtp_ir::{Containers, IrError, Library, Limits, LinkedId, Module, ModuleDigests, ReadError};
-use llvtp_theory::Manifest;
+use llvtp_source::EmitSource;
+use llvtp_theory::{Manifest, agda, rocq};
 use llvtp4lean::{ImportError, Imported, Importer};
 
 #[derive(Debug)]
@@ -13,6 +14,7 @@ pub enum LoadError {
     Io(io::Error),
     Ir(IrError),
     Import(ImportError),
+    ImportSource(llvtp_source::ImportError),
     /// There is no module at all.
     Nothing,
     /// The modules are too large for LLVTP's own checker.
@@ -39,6 +41,7 @@ impl fmt::Display for LoadError {
             Self::Io(error) => write!(f, "{error}"),
             Self::Ir(error) => write!(f, "{error}"),
             Self::Import(error) => write!(f, "{error}"),
+            Self::ImportSource(error) => write!(f, "{error}"),
             Self::Nothing => write!(f, "there is no module"),
             Self::TooLarge(what) => write!(f, "{what}"),
             Self::InFile { path, error } => write!(f, "{}: {error}", path.display()),
@@ -105,6 +108,9 @@ impl Default for LoadOptions {
 enum Format<'a, R> {
     Containers(Containers<R>),
     Export(Box<Importer<'a, R>>),
+    /// An export that is one module, from a prover that reads source. Nothing is left
+    /// once it was read.
+    Whole(&'a Manifest, Option<R>),
 }
 
 /// The modules in one input.
@@ -127,33 +133,75 @@ impl<'a, R: BufRead> Input<'a, R> {
         Self { limits, format: Format::Export(Box::new(importer)), empty: true }
     }
 
-    /// Tells containers and exports apart by the first byte.
+    /// An export of a prover that reads source, depending on the theory.
+    pub fn prover_export(manifest: &'a Manifest, options: &LoadOptions, input: R) -> Self {
+        let format = Format::Whole(manifest, Some(input));
+        Self { limits: options.limits.clone(), format, empty: true }
+    }
+
+    /// Tells containers and exports apart by the first byte. What an export is like
+    /// depends on the theory.
     pub fn detect(
         manifest: &'a Manifest,
         options: &LoadOptions,
         mut input: R,
     ) -> Result<Self, LoadError> {
-        Ok(if input.fill_buf()?.first() == Some(&b'{') {
-            Self::lean_export(manifest, options, input)
-        } else {
-            Self::containers(options, input)
+        let is_export = input.fill_buf()?.first() == Some(&b'{');
+        Ok(match (is_export, manifest.theory.as_str()) {
+            (false, _) => Self::containers(options, input),
+            (true, rocq::THEORY | agda::THEORY) => Self::prover_export(manifest, options, input),
+            (true, _) => Self::lean_export(manifest, options, input),
         })
     }
+}
+
+/// What writes source for the prover of a theory, if it reads source.
+pub fn source_emitter(theory: &str) -> Option<Box<dyn EmitSource>> {
+    match theory {
+        rocq::THEORY => Some(Box::new(llvtp4rocq::Emitter::new())),
+        agda::THEORY => Some(Box::new(llvtp4agda::Emitter::new())),
+        _ => None,
+    }
+}
+
+/// Reads an export of a prover that reads source.
+pub(crate) fn import_whole(
+    manifest: &Manifest,
+    limits: &Limits,
+    input: impl BufRead,
+) -> Result<Module, llvtp_source::ImportError> {
+    match manifest.theory.as_str() {
+        rocq::THEORY => llvtp4rocq::import(manifest, limits, input),
+        agda::THEORY => llvtp4agda::import(manifest, limits, input),
+        theory => {
+            let message = format!("exports of {theory} cannot be read as one module");
+            Err(llvtp_source::ImportError { line: 0, message })
+        }
+    }
+}
+
+fn link(module: Module, library: &mut Library, limits: &Limits) -> Result<Loaded, LoadError> {
+    let limit = limits.memory;
+    if library.memory() + module.memory() > limit {
+        return Err(IrError::Limit { what: "memory", limit }.into());
+    }
+    let digests = ModuleDigests::compute(&module, limits)?;
+    let first = library.link(&module, &digests, limits)?;
+    Ok(Loaded { module, digests, first })
 }
 
 impl<R: BufRead> Modules for Input<'_, R> {
     fn next_module(&mut self, library: &mut Library) -> Result<Option<Loaded>, LoadError> {
         let loaded = match &mut self.format {
             Format::Containers(containers) => match containers.read_next()? {
-                Some(container) => {
-                    let module = container.module;
-                    let limit = self.limits.memory;
-                    if library.memory() + module.memory() > limit {
-                        return Err(IrError::Limit { what: "memory", limit }.into());
-                    }
-                    let digests = ModuleDigests::compute(&module, &self.limits)?;
-                    let first = library.link(&module, &digests, &self.limits)?;
-                    Some(Loaded { module, digests, first })
+                Some(container) => Some(link(container.module, library, &self.limits)?),
+                None => None,
+            },
+            Format::Whole(manifest, input) => match input.take() {
+                Some(input) => {
+                    let module = import_whole(manifest, &self.limits, input)
+                        .map_err(LoadError::ImportSource)?;
+                    Some(link(module, library, &self.limits)?)
                 }
                 None => None,
             },
@@ -175,7 +223,7 @@ impl<R: BufRead> Modules for Input<'_, R> {
 
     fn memory(&self) -> u64 {
         match &self.format {
-            Format::Containers(_) => 0,
+            Format::Containers(_) | Format::Whole(..) => 0,
             Format::Export(importer) => importer.memory(),
         }
     }

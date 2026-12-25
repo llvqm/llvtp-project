@@ -1,0 +1,18 @@
+[package]
+name = "llvtp4rocq"
+description = "Draft of a Rocq export reader and a writer of Rocq source for the LLVTP IR"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+llvtp-ir.workspace = true
+llvtp-source.workspace = true
+llvtp-theory.workspace = true
+serde.workspace = true
+serde_json.workspace = true

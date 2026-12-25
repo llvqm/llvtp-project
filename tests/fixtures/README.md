@@ -35,3 +35,11 @@ theorem from `witnesses.lean` that kernels judge differently, except for
 `verified/*.txt` are questions about universe levels, substitution and big numbers with
 the answers of [verified models](../../docs/verification.md). `scripts/verify.sh` writes
 them.
+
+`rocq/transport.ndjson` and `rocq/natural.ndjson` are exports of `rocq/Transport.v` and
+`rocq/Natural.v` by Rocq 9.3.0, for the [draft profile](../../docs/rocq-profile.md).
+`scripts/rocq_export.sh` writes them.
+
+`agda/transport.ndjson` and `agda/natural.ndjson` are exports of `transport-refl` in
+`agda/Transport.agda` and of `add-zero` in `agda/Natural.agda` by Agda 2.9.0, for the other
+[draft profile](../../docs/agda-profile.md). `scripts/agda_export.sh` writes them.

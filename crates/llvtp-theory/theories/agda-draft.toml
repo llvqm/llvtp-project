@@ -1,0 +1,44 @@
+# A draft of a profile for Agda. This file is a subset of TOML; see
+# docs/theory-abi.md for the form and docs/agda-profile.md for the content.
+#
+# Unlike lean4.toml, nothing here is fixed. It covers transport along an equality and
+# recursion on plain data. A profile that is meant to last will have another name.
+schema = 1
+theory = "agda-draft"
+terms = ["bvar", "const", "app", "lam", "pi", "ext"]
+declarations = ["inductive", "ext"]
+conversion = ["beta", "delta", "iota", "eta"]
+default_axioms = []
+
+# The rules are those of Agda with these options.
+[[revision]]
+number = 1
+rules = ["--safe", "--without-K"]
+
+# Agda's reflection does not know the commit that it was built from. This is the name
+# of the release.
+[[release]]
+revision = 1
+producer = "agda"
+version = "2.9.0"
+commit = "v2.9.0"
+
+# Agda itself, by the two steps in docs/agda-profile.md.
+[[checker]]
+id = "agda"
+version = "2.9.0"
+revisions = [1]
+gaps = []
+
+# Agda has its own of these, so a module with another one could not be checked.
+[[pin]]
+role = "primitive"
+name = "Agda.Builtin.Equality._≡_"
+revisions = [1]
+digest = "sha256:b37ed4b220a39ab33bd93e9e7ad481f028591818917273ecc029611a210ae9ee"
+
+[[pin]]
+role = "primitive"
+name = "Agda.Builtin.Equality._≡_.refl"
+revisions = [1]
+digest = "sha256:b37ed4b220a39ab33bd93e9e7ad481f028591818917273ecc029611a210ae9ee"

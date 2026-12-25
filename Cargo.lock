@@ -119,8 +119,11 @@ version = "0.1.2"
 dependencies = [
  "llvtp-ir",
  "llvtp-lean4-checker",
+ "llvtp-source",
  "llvtp-theory",
+ "llvtp4agda",
  "llvtp4lean",
+ "llvtp4rocq",
  "serde_json",
 ]
 
@@ -134,6 +137,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "llvtp-source"
+version = "0.1.2"
+dependencies = [
+ "llvtp-ir",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "llvtp-theory"
 version = "0.1.2"
 dependencies = [
@@ -141,10 +153,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "llvtp4agda"
+version = "0.1.2"
+dependencies = [
+ "llvtp-ir",
+ "llvtp-source",
+ "llvtp-theory",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "llvtp4lean"
 version = "0.1.2"
 dependencies = [
  "llvtp-ir",
+ "llvtp-theory",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "llvtp4rocq"
+version = "0.1.2"
+dependencies = [
+ "llvtp-ir",
+ "llvtp-source",
  "llvtp-theory",
  "serde",
  "serde_json",

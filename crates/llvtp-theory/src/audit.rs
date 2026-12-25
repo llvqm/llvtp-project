@@ -5,6 +5,7 @@ use llvtp_ir::{Decl, Digest, Expr, Library, LinkedId, Module, ModuleDigests};
 
 use crate::inductive;
 use crate::manifest::{Manifest, Role};
+use crate::{agda, rocq};
 
 /// An axiom that a check may rest on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +77,15 @@ pub enum Violation {
     InductiveData {
         name: String,
     },
+    /// A declaration does not have the form that the theory requires.
+    Malformed {
+        name: String,
+    },
+    /// An inductive type that is neither plain data nor in the checker's library. Only
+    /// the drafts for Rocq and Agda have this restriction.
+    UnknownInductive {
+        name: String,
+    },
     /// A built-in constant is not what checkers assume it to be.
     Primitive {
         name: String,
@@ -113,6 +123,12 @@ impl fmt::Display for Violation {
             Self::Unsafe { name } => write!(f, "`{name}` is unsafe or partial"),
             Self::InductiveData { name } => {
                 write!(f, "what is stored about the type `{name}` does not fit its declaration")
+            }
+            Self::Malformed { name } => {
+                write!(f, "`{name}` does not have the form that the theory requires")
+            }
+            Self::UnknownInductive { name } => {
+                write!(f, "the inductive type `{name}` is not supported yet")
             }
             Self::Primitive { name, found } => {
                 write!(f, "`{name}` is built into checkers but is not the standard one ({found})")
@@ -241,8 +257,14 @@ impl<'a> Auditor<'a> {
                 self.violation(Violation::ForeignTerm { kind });
             }
         }
+        // What Lean stores about inductive types, others do not.
+        let findings = match manifest.theory.as_str() {
+            rocq::THEORY => Some(rocq::inspect(module)),
+            agda::THEORY => Some(agda::inspect(module)),
+            _ => None,
+        };
         let has_types = module.decls().iter().any(|decl| matches!(decl, Decl::Inductive(_)));
-        let terms = has_types.then(|| inductive::Terms::new(module));
+        let terms = (has_types && findings.is_none()).then(|| inductive::Terms::new(module));
         for (number, decl) in (1..).zip(module.decls()) {
             let name = || module.display_name(decl.name());
             if !manifest.declarations.iter().any(|known| known == decl.kind()) {
@@ -255,6 +277,20 @@ impl<'a> Auditor<'a> {
                 && !inductive::data_fits(module, terms, number, block)
             {
                 self.violation(Violation::InductiveData { name: name() });
+            }
+        }
+
+        if let Some(findings) = findings {
+            for name in findings.malformed {
+                self.violation(Violation::Malformed { name: module.display_name(name) });
+            }
+            let types = (module.decls().iter().zip(findings.data))
+                .filter(|(decl, is_plain)| matches!(decl, Decl::Inductive(_)) && !is_plain);
+            for (decl, _) in types {
+                let name = module.display_name(decl.name());
+                if !manifest.pins(Role::Primitive, number).any(|pin| pin.name == name) {
+                    self.violation(Violation::UnknownInductive { name });
+                }
             }
         }
 

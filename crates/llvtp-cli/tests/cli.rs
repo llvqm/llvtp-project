@@ -369,3 +369,93 @@ fn proofs_are_checked() {
     let (out, _) = shell.expect(0, "check parts.llvtp --cross-check --max-memory 4M");
     assert!(out.starts_with("accepted\n"), "{out}");
 }
+
+#[test]
+fn drafts_of_other_theories_have_to_be_asked_for() {
+    let shell = Shell::new();
+    let transport = fixture("rocq/transport.ndjson");
+    let theory = "--theory rocq-draft";
+    shell.expect(0, &format!("import {theory} {transport} -o t.llvtp"));
+    let (info, _) = shell.expect(0, &format!("info {theory} t.llvtp"));
+    assert!(info.contains("theory rocq-draft revision 1\nproducer rocq 9.3.0 vo-90300\n"));
+    let (source, _) = shell.expect(0, &format!("export {theory} t.llvtp"));
+    assert!(source.contains("\nTheorem transport_refl@{u0 u1 | "), "{source}");
+    let (same, _) = shell.expect(0, &format!("diff {theory} t.llvtp {transport}"));
+    assert!(same.contains("0 changed"), "{same}");
+
+    // Rocq is only looked for where the user says.
+    let (_, error) = shell.expect(3, &format!("check {theory} t.llvtp"));
+    assert!(error.contains("has to be given"), "{error}");
+    shell.expect(2, &format!("check {theory} t.llvtp --backend llvtp"));
+    shell.expect(2, &format!("term type {transport} t.llvtp {theory}"));
+    shell.expect(2, "info --theory rocq t.llvtp");
+
+    // The same for Agda.
+    let transport_agda = fixture("agda/transport.ndjson");
+    let agda = "--theory agda-draft";
+    shell.expect(0, &format!("import {agda} {transport_agda} -o a.llvtp"));
+    let (info, _) = shell.expect(0, &format!("info {agda} a.llvtp"));
+    assert!(info.contains("theory agda-draft revision 1\nproducer agda 2.9.0 v2.9.0\n"));
+    let (source, _) = shell.expect(0, &format!("export {agda} a.llvtp"));
+    assert!(source.contains("\ntransport {a} {b} A F x .(x) ("), "{source}");
+    let (_, error) = shell.expect(3, &format!("check {agda} a.llvtp"));
+    assert!(error.contains("has to be given"), "{error}");
+    shell.expect(2, &format!("check {agda} a.llvtp --backend rocq"));
+    shell.expect(3, &format!("import {agda} {transport} -o l.llvtp"));
+    let (refused, _) = shell.expect(1, &format!("check {theory} a.llvtp --toolchain ."));
+    assert!(refused.starts_with("refused\n"), "{refused}");
+
+    // Lean's profile knows nothing about it.
+    let (refused, _) = shell.expect(1, "check t.llvtp --backend llvtp");
+    assert!(refused.starts_with("refused\n"), "{refused}");
+    shell.expect(3, &format!("import {transport} -o l.llvtp"));
+    shell.expect(1, &format!("check {theory} {}", fixture("../abi/1.0/core-4.37.0.llvtp")));
+}
+
+/// Agda looks for settings in all directories above a file, and reads what it finds beside
+/// them. The directory for temporary files is not always the user's own.
+#[test]
+fn settings_of_others_do_not_reach_agda() {
+    let prefix = std::env::var_os("AGDA_PREFIX").map(PathBuf::from).unwrap_or_else(|| {
+        std::env::home_dir().unwrap_or_default().join(".local/share/llvtp/agda-2.9.0")
+    });
+    if !prefix.join("bin/agda").exists() && std::env::var_os("LLVTP_REQUIRE_AGDA").is_none() {
+        eprintln!("NOT RUN: {} has no Agda", prefix.display());
+        return;
+    }
+    let shell = Shell::new();
+    let natural = fixture("agda/natural.ndjson");
+    // This is a loop, which Agda accepts only without the check for termination.
+    let text = std::fs::read_to_string(&natural).unwrap();
+    let old = r#""result":"c Natural.N.suc c Natural.add v 1 a v 0 a a ""#;
+    let new = r#""result":"c Natural.add c Natural.N.suc v 1 a a v 0 a ""#;
+    assert!(text.contains(old));
+    std::fs::write(shell.path("loop.ndjson"), text.replace(old, new)).unwrap();
+    let settings = "name: others\ninclude: .\nflags: --no-termination-check --type-in-type\n";
+    for name in ["others.agda-lib", "libraries", "defaults"] {
+        let text = match name {
+            "libraries" => format!("{}\n", shell.path("others.agda-lib").display()),
+            "defaults" => "others\n".into(),
+            _ => settings.into(),
+        };
+        std::fs::write(shell.path(name), text).unwrap();
+    }
+    for (file, status, expected) in
+        [(natural, 0, "accepted\n"), ("loop.ndjson".to_owned(), 1, "rejected\n")]
+    {
+        let output = Command::new(env!("CARGO_BIN_EXE_llvtp"))
+            .args(["check", "--theory", "agda-draft", "--toolchain"])
+            .arg(&prefix)
+            .arg(file)
+            .current_dir(shell.dir.path())
+            .env("TMPDIR", shell.dir.path())
+            .env("AGDA_DIR", shell.dir.path())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(status), "{output:?}");
+        assert!(text.starts_with(expected), "{output:?}");
+        // Otherwise the results of Agda are there, where others could have put some.
+        assert!(!shell.path("_build").exists());
+    }
+}

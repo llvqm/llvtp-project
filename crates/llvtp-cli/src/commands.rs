@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use llvtp_ir::{ClosedTerm, Decl, Digest, IrError, Library, LinkedId, Meta, encode_within};
 use llvtp_kernel::{
-    BACKENDS, Backends, CertError, Certificate, CheckOptions, Choice, EnvError, Environment, Files,
-    LoadError, LoadOptions, Loaded, Modules, Outcome, Output, Report, TermError,
+    Backends, CertError, Certificate, CheckOptions, Choice, EnvError, Environment, Files,
+    LoadError, LoadOptions, Loaded, Modules, Outcome, Output, Report, TermError, source_emitter,
 };
 use llvtp_theory::{AuditOptions, Manifest, PermittedAxiom};
 use llvtp4lean::{Emitter, emit_term};
@@ -64,14 +64,17 @@ pub fn run(mut words: Vec<String>) -> Result<bool> {
     }
 }
 
-/// Removes the options that say how to read files.
-fn load_options(args: &mut Args) -> Result<LoadOptions> {
+/// Removes the options that say how to read files, and which theory they are from.
+fn load_options(args: &mut Args) -> Result<(Manifest, LoadOptions)> {
+    let theory = args.value("--theory")?.unwrap_or_else(|| "lean4".into());
+    let manifest = Manifest::builtin(&theory)
+        .ok_or_else(|| Error::Usage(format!("unknown theory {theory}")))?;
     let mut options = LoadOptions::default();
     if let Some(size) = args.value("--max-memory")? {
         options.limits.memory = memory_size(&size)
             .ok_or_else(|| Error::Usage("--max-memory needs a size such as 512M".into()))?;
     }
-    Ok(options)
+    Ok((manifest, options))
 }
 
 fn memory_size(text: &str) -> Option<u64> {
@@ -89,7 +92,7 @@ fn in_file(path: &str, error: impl Display) -> Error {
 }
 
 fn import(mut args: Args) -> Result<bool> {
-    let mut options = load_options(&mut args)?;
+    let (manifest, mut options) = load_options(&mut args)?;
     if let Some(terms) = args.value("--module-terms")? {
         let terms = terms.parse().ok().filter(|&terms| terms > 0);
         options.module_terms =
@@ -99,7 +102,6 @@ fn import(mut args: Args) -> Result<bool> {
     let output = args.value("-o")?.ok_or_else(|| Error::Usage("import needs -o FILE".into()))?;
     let [input] = args.positional()?;
 
-    let manifest = Manifest::lean4();
     let mut library = Library::new();
     let mut files = Files::new(&manifest, options.clone(), &base);
     while files.next_module(&mut library)?.is_some() {}
@@ -127,28 +129,39 @@ fn import(mut args: Args) -> Result<bool> {
 }
 
 fn export(mut args: Args) -> Result<bool> {
-    let options = load_options(&mut args)?;
+    let (manifest, options) = load_options(&mut args)?;
     let output = args.value("-o")?;
     let inputs = args.files(1)?;
     match output {
         None => {
             let out = BufWriter::with_capacity(1 << 20, io::stdout().lock());
-            write_export(options, &inputs, out)?;
+            write_export(&manifest, options, &inputs, out)?;
         }
         Some(path) => {
             let out = Output::create(&path).map_err(|error| in_file(&path, error))?;
-            let out = write_export(options, &inputs, out)?;
+            let out = write_export(&manifest, options, &inputs, out)?;
             out.finish().map_err(|error| in_file(&path, error))?;
         }
     }
     Ok(true)
 }
 
-fn write_export<W: Write>(options: LoadOptions, inputs: &[String], out: W) -> Result<W> {
-    let manifest = Manifest::lean4();
+fn write_export<W: Write>(
+    manifest: &Manifest,
+    options: LoadOptions,
+    inputs: &[String],
+    mut out: W,
+) -> Result<W> {
     let limits = options.limits.clone();
     let mut library = Library::new();
-    let mut files = Files::new(&manifest, options, inputs);
+    let mut files = Files::new(manifest, options, inputs);
+    if let Some(mut emitter) = source_emitter(&manifest.theory) {
+        while let Some(Loaded { module, digests, .. }) = files.next_module(&mut library)? {
+            emitter.module(&module, &digests).map_err(failed)?;
+        }
+        out.write_all(emitter.finish().map_err(failed)?.text.as_bytes()).map_err(failed)?;
+        return Ok(out);
+    }
     let mut emitter = Emitter::new(out, &limits);
     while let Some(Loaded { module, .. }) = files.next_module(&mut library)? {
         emitter.module(&module).map_err(failed)?;
@@ -186,9 +199,10 @@ struct Checks {
 
 /// Removes the options that say how to check modules.
 fn checks(args: &mut Args, manifest: &Manifest, default: &str) -> Result<Checks> {
+    let known = llvtp_kernel::checkers(&manifest.theory);
     let mut names = args.values("--backend")?;
     if args.flag("--cross-check") {
-        names.extend(BACKENDS.map(str::to_owned));
+        names.extend(known.iter().map(|&name| name.to_owned()));
     } else if names.is_empty() {
         names.push(default.to_owned());
     }
@@ -207,8 +221,8 @@ fn checks(args: &mut Args, manifest: &Manifest, default: &str) -> Result<Checks>
         let seconds = seconds.ok_or_else(|| Error::Usage("--timeout needs a number".into()))?;
         options.timeout = Duration::from_secs(seconds);
     }
-    if let Some(name) = names.iter().find(|name| !BACKENDS.contains(&name.as_str())) {
-        return Err(Error::Usage(format!("unknown backend {name}")));
+    if let Some(name) = names.iter().find(|name| !known.contains(&name.as_str())) {
+        return Err(Error::Usage(format!("unknown backend {name} for {}", manifest.theory)));
     }
     let mut axioms: Vec<PermittedAxiom> =
         extra.iter().map(|text| permitted_axiom(text)).collect::<Result<_>>()?;
@@ -228,9 +242,9 @@ impl Checks {
 }
 
 fn check(mut args: Args) -> Result<bool> {
-    let load = load_options(&mut args)?;
-    let manifest = Manifest::lean4();
-    let checks = checks(&mut args, &manifest, BACKENDS[0])?;
+    let (manifest, load) = load_options(&mut args)?;
+    let default = llvtp_kernel::checkers(&manifest.theory)[0];
+    let checks = checks(&mut args, &manifest, default)?;
     let output = args.value("--certificate")?;
     let inputs = args.files(1)?;
 
@@ -278,8 +292,10 @@ fn read_term(environment: &Environment, path: &str) -> Result<ClosedTerm> {
 
 /// Answers a question about terms after checking the modules they use.
 fn term(mut args: Args) -> Result<bool> {
-    let load = load_options(&mut args)?;
-    let manifest = Manifest::lean4();
+    let (manifest, load) = load_options(&mut args)?;
+    if source_emitter(&manifest.theory).is_some() {
+        return Err(Error::Usage(format!("term does not support {}", manifest.theory)));
+    }
     let checks = checks(&mut args, &manifest, "llvtp")?;
     let output = args.value("-o")?;
     let mut words = args.files(1)?;
@@ -346,13 +362,12 @@ fn show_diagnostics(report: &Report) {
 }
 
 fn certificate(mut args: Args) -> Result<bool> {
-    let options = load_options(&mut args)?;
+    let (manifest, options) = load_options(&mut args)?;
     let allow_other_revision = args.flag("--allow-other-revision");
     let mut inputs = args.files(2)?;
     let path = inputs.pop().expect("there are at least two");
     let text = std::fs::read_to_string(&path).map_err(|error| in_file(&path, error))?;
     let certificate: Certificate = text.parse().map_err(|error| in_file(&path, error))?;
-    let manifest = Manifest::lean4();
     let mut files = Files::new(&manifest, options, &inputs);
     let applies = "the certificate applies; proofs were not checked again";
     match certificate.validate(&manifest, &mut files)? {
@@ -369,10 +384,9 @@ fn certificate(mut args: Args) -> Result<bool> {
 }
 
 fn info(mut args: Args) -> Result<bool> {
-    let options = load_options(&mut args)?;
+    let (manifest, options) = load_options(&mut args)?;
     let names = args.values("--decl")?;
     let inputs = args.files(1)?;
-    let manifest = Manifest::lean4();
     let mut library = Library::open();
     let mut files = Files::new(&manifest, options, &inputs);
     let mut found: Vec<Option<(String, LinkedId)>> = vec![None; names.len()];
@@ -446,10 +460,9 @@ fn info(mut args: Args) -> Result<bool> {
 /// The two semantic digests of each declaration.
 type Declared = BTreeMap<String, [Digest; 2]>;
 
-fn declared(options: LoadOptions, path: &str) -> Result<Declared> {
-    let manifest = Manifest::lean4();
+fn declared(manifest: &Manifest, options: LoadOptions, path: &str) -> Result<Declared> {
     let mut library = Library::open();
-    let mut files = Files::new(&manifest, options, [path]);
+    let mut files = Files::new(manifest, options, [path]);
     let mut declared = Declared::new();
     while let Some(Loaded { module, digests, .. }) = files.next_module(&mut library)? {
         for id in module.decl_ids() {
@@ -462,13 +475,13 @@ fn declared(options: LoadOptions, path: &str) -> Result<Declared> {
 }
 
 fn diff(mut args: Args) -> Result<bool> {
-    let mut options = load_options(&mut args)?;
+    let (manifest, mut options) = load_options(&mut args)?;
     let [old, new] = args.positional()?;
     // Both are read at the same time.
     options.limits.memory /= 2;
     let (old, new) = std::thread::scope(|scope| {
-        let old = scope.spawn(|| declared(options.clone(), &old));
-        let new = declared(options.clone(), &new);
+        let old = scope.spawn(|| declared(&manifest, options.clone(), &old));
+        let new = declared(&manifest, options.clone(), &new);
         (old.join().expect("loading does not panic"), new)
     });
     let (old, new) = (old?, new?);
