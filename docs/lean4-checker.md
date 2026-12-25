@@ -51,6 +51,19 @@ Reaching a limit makes a check inconclusive. It is never a rejection.
 
 There is no answer after the time is over, not even if one was found.
 
+**Some work is not covered yet.** A file that is made for it can take much more time or
+memory than these limits say. None of this makes a wrong proof pass:
+
+- `--timeout` begins with the checker. The [audit](theory-abi.md#audit) before it has no
+  time limit. A file of 2 MB with 10,000 constructors that share one long type took 26
+  seconds.
+- `llvtp term type` writes large numbers of the answer in decimal digits, and does not look
+  at the time meanwhile. One number with 8 million binary digits took 29 seconds.
+- Universe levels do not count as terms. A file of 6 MB made the checker use 5 GB.
+
+For files from someone you do not trust, limit the time and memory of the whole process as
+well.
+
 The modules themselves count towards `--max-memory`, what is made while checking does
 not. The peak was 870 MB for `Init`, 1.1 GB for `Init`, `Std` and `Lean` together, and
 6.7 GB with Mathlib.

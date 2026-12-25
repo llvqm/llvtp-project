@@ -47,6 +47,7 @@ The ABIs, digests and certificates are those of 0.1.0.
 
 | Version | Goal |
 |---|---|
+| 0.1.2 | Limits for [all work](lean4-checker.md#limits) that a file can cause |
 | next | QDTS, with a logical framework as a second profile |
 | 1.0 | Long-term compatibility |
 
