@@ -19,21 +19,34 @@ impl fmt::Display for ManifestError {
 
 impl std::error::Error for ManifestError {}
 
-/// One revision of a theory, identified by the release that defines it.
+/// One revision of a theory: what the reference implementation accepts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Revision {
     pub number: u32,
+    /// What sets it apart from other revisions, for documentation.
+    pub rules: Vec<String>,
+}
+
+/// A release of the reference implementation and the revision it implements.
+/// The first release of a revision defines it; others have been audited.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Release {
+    pub revision: u32,
     pub producer: String,
     pub version: String,
     pub commit: String,
 }
 
-/// A checker version and the revisions it is known to implement.
+/// A checker version and the revisions whose rules it is known to follow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checker {
     pub id: String,
     pub version: String,
     pub revisions: Vec<u32>,
+    /// What it accepts although the reference implementation of those
+    /// revisions does not. With such a gap, it is only good as a second
+    /// opinion. Gaps that would make a wrong proof pass call for a revocation.
+    pub gaps: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,11 +84,12 @@ pub struct Manifest {
     pub terms: Vec<String>,
     /// Declaration kinds that belong to the theory.
     pub declarations: Vec<String>,
-    /// Conversion rules, for documentation.
+    /// Conversion rules of all revisions, for documentation.
     pub conversion: Vec<String>,
     /// Axioms permitted unless a request says otherwise.
     pub default_axioms: Vec<String>,
     pub revisions: Vec<Revision>,
+    pub releases: Vec<Release>,
     pub checkers: Vec<Checker>,
     pub pins: Vec<Pin>,
     pub revoked: Vec<Revocation>,
@@ -102,6 +116,7 @@ impl Manifest {
             conversion: top.strings("conversion")?,
             default_axioms: top.strings("default_axioms")?,
             revisions: Vec::new(),
+            releases: Vec::new(),
             checkers: Vec::new(),
             pins: Vec::new(),
             revoked: Vec::new(),
@@ -127,22 +142,36 @@ impl Manifest {
         };
         match table.name.as_str() {
             "revision" => {
-                let revision = Revision {
-                    number: table.integer("number")?,
-                    producer: table.string("producer")?,
-                    version: table.string("version")?,
-                    commit: table.string("commit")?,
-                };
+                let revision =
+                    Revision { number: table.integer("number")?, rules: table.strings("rules")? };
                 if self.revision(revision.number).is_some() {
                     return Err(error(format!("revision {} is defined twice", revision.number)));
                 }
                 self.revisions.push(revision);
+            }
+            "release" => {
+                let release = Release {
+                    revision: table.integer("revision")?,
+                    producer: table.string("producer")?,
+                    version: table.string("version")?,
+                    commit: table.string("commit")?,
+                };
+                known(self, &[release.revision])?;
+                let same = |other: &Release| {
+                    other.producer == release.producer && other.version == release.version
+                };
+                if self.releases.iter().any(same) {
+                    let (producer, version) = (&release.producer, &release.version);
+                    return Err(error(format!("release {producer} {version} is listed twice")));
+                }
+                self.releases.push(release);
             }
             "checker" => {
                 let checker = Checker {
                     id: table.string("id")?,
                     version: table.string("version")?,
                     revisions: table.integers("revisions")?,
+                    gaps: table.strings("gaps")?,
                 };
                 known(self, &checker.revisions)?;
                 self.checkers.push(checker);
@@ -182,20 +211,22 @@ impl Manifest {
         self.revisions.iter().find(|revision| revision.number == number)
     }
 
-    /// The revision a producer release defines. Version and commit must both
-    /// match, so that a private build does not pass for a release.
-    pub fn revision_of(&self, producer: &str, version: &str, commit: &str) -> Option<&Revision> {
-        self.revisions.iter().find(|revision| {
-            revision.producer == producer
-                && revision.version == version
-                && revision.commit == commit
-        })
+    /// The revision that a producer's release implements. Version and commit
+    /// must both match, so that a private build does not pass for a release.
+    pub fn revision_of(&self, producer: &str, version: &str, commit: &str) -> Option<u32> {
+        (self.releases.iter())
+            .find(|release| {
+                release.producer == producer
+                    && release.version == version
+                    && release.commit == commit
+            })
+            .map(|release| release.revision)
     }
 
-    /// Whether a checker version is known to implement a revision.
-    pub fn implements(&self, checker: &str, version: &str, revision: u32) -> bool {
-        self.checkers.iter().any(|entry| {
-            entry.id == checker && entry.version == version && entry.revisions.contains(&revision)
+    /// What is known about a checker version, if it follows a revision.
+    pub fn checker(&self, id: &str, version: &str, revision: u32) -> Option<&Checker> {
+        self.checkers.iter().find(|entry| {
+            entry.id == id && entry.version == version && entry.revisions.contains(&revision)
         })
     }
 

@@ -36,27 +36,44 @@ fn modules(environment: &Environment) -> Vec<Loaded> {
     std::iter::from_fn(|| input.next_module(&mut library).unwrap()).collect()
 }
 
+/// What was recorded when ABI 1.0 was frozen.
+fn record(name: &str) -> Vec<u8> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/abi/1.0");
+    std::fs::read(dir.join(name)).unwrap()
+}
+
+fn written(environment: &Environment) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    environment.write_containers(&mut bytes).unwrap();
+    bytes
+}
+
 fn environment(name: &str) -> Environment {
     environment_with(Manifest::lean4(), &source(name))
 }
 
 /// A checker with a fixed answer.
 struct Fake {
+    id: &'static str,
     version: &'static str,
     verdict: Verdict,
     calls: AtomicUsize,
 }
 
 impl Fake {
-    /// Passes for the version of nanoda that belongs to revision 3.
+    /// Passes for the `leanchecker` that implements revision 3.
     fn new(verdict: Verdict) -> Self {
-        Self { version: "0.4.31", verdict, calls: AtomicUsize::new(0) }
+        Self::of("leanchecker", "4.37.1+6be762c4573d", verdict)
+    }
+
+    fn of(id: &'static str, version: &'static str, verdict: Verdict) -> Self {
+        Self { id, version, verdict, calls: AtomicUsize::new(0) }
     }
 }
 
 impl Backend for Fake {
     fn id(&self) -> &str {
-        "nanoda"
+        self.id
     }
     fn version(&self) -> &str {
         self.version
@@ -180,19 +197,96 @@ fn audits_look_at_the_whole_module() {
     refused(narrow, &core, "`Lean.opaqueId`");
 }
 
+/// Lean's checker computes these values without comparing them, so nothing but
+/// the audit would notice.
 #[test]
-fn checkers_must_implement_the_revision() {
-    let environment = environment("core-4.35.0");
-    let newer = Fake::new(Verdict::Accepted);
-    let report = run(&environment, &[&newer], &CheckOptions::default());
-    assert_eq!(report.outcome, Outcome::Unsupported);
-
+fn audits_compare_what_is_stored_about_types() {
+    let accept = Fake::new(Verdict::Accepted);
     let relaxed = CheckOptions { allow_other_revision: true, ..CheckOptions::default() };
-    let certificate = run(&environment, &[&newer], &relaxed).certificate.unwrap();
-    assert_eq!((certificate.revision, certificate.checkers[0].revision), (1, 3));
+    let source = source("witness-acc-intro");
+    let outcome =
+        |text: &str| run(&environment_with(Manifest::lean4(), text), &[&accept], &relaxed);
+    assert_eq!(outcome(&source).outcome, Outcome::Accepted);
 
-    let unknown = Fake { version: "9", ..Fake::new(Verdict::Accepted) };
-    assert_eq!(run(&environment, &[&unknown], &relaxed).outcome, Outcome::Unsupported);
+    // `Acc` is recursive and reflexive and has one index.
+    let acc = source.lines().find(|line| line.contains("\"isReflexive\":true")).unwrap();
+    let (rest, types) = acc.split_once("\"types\":").unwrap();
+    for (value, wrong) in [
+        ("\"isRec\":true", "\"isRec\":false"),
+        ("\"isReflexive\":true", "\"isReflexive\":false"),
+        ("\"numIndices\":1", "\"numIndices\":0"),
+        ("\"numNested\":0", "\"numNested\":1"),
+    ] {
+        assert!(types.contains(value), "{types}");
+        let changed = format!("{rest}\"types\":{}", types.replace(value, wrong));
+        let report = outcome(&source.replace(acc, &changed));
+        assert_eq!(report.outcome, Outcome::Refused, "{wrong}");
+        assert!(report.diagnostics[0].contains("the type `Acc`"), "{:?}", report.diagnostics);
+    }
+}
+
+#[test]
+fn a_checker_must_implement_the_revision() {
+    let old = environment("core-4.35.0");
+    let new = environment("core-4.37.1");
+    let strict = CheckOptions::default();
+    let relaxed = CheckOptions { allow_other_revision: true, ..CheckOptions::default() };
+    let lean = Fake::new(Verdict::Accepted);
+    let nanoda = |version| Fake::of("nanoda", version, Verdict::Accepted);
+    let (with_gap, without) = (nanoda("0.4.19"), nanoda("0.4.31"));
+
+    // One checker of the modules' own revision is enough, in any position.
+    assert_eq!(run(&old, &[&without], &strict).outcome, Outcome::Accepted);
+    for backends in [[&lean as &dyn Backend, &without], [&without, &lean]] {
+        let certificate = run(&new, &backends, &strict).certificate.unwrap();
+        assert!(certificate.covers_own_revision(new.manifest()));
+        let mut revisions = certificate.checkers.iter().map(|checker| checker.revision);
+        assert!(revisions.any(|revision| revision == 1));
+    }
+    // Neither another revision nor one with a known gap is.
+    for (environment, backend, reason) in [
+        (&old, &lean, "follows lean4 revision 3, not 1"),
+        (&new, &without, "follows lean4 revision 1, not 3"),
+        (&old, &with_gap, "it accepts projections that name another structure"),
+    ] {
+        let report = run(environment, &[backend], &strict);
+        assert_eq!(report.outcome, Outcome::Unsupported);
+        assert!(report.diagnostics[0].contains(reason), "{:?}", report.diagnostics);
+        assert_eq!(backend.calls.load(Ordering::Relaxed) > 0, backend.version != "0.4.19");
+        let certificate = run(environment, &[backend], &relaxed).certificate.unwrap();
+        assert!(!certificate.covers_own_revision(environment.manifest()));
+        assert_eq!(environment.validate(&certificate).unwrap(), Ok(()));
+    }
+    // An unknown one never counts, not even next to others.
+    let unknown = nanoda("9");
+    assert_eq!(run(&new, &[&lean, &unknown], &relaxed).outcome, Outcome::Unsupported);
+}
+
+/// 4.35.0 and 4.36.0 implement the same revision, so it makes no difference
+/// which of them a declaration comes from.
+#[test]
+fn releases_of_a_revision_are_interchangeable() {
+    let [first, second] = ["core-4.35.0", "core-4.36.0"].map(environment);
+    assert_eq!(first.library().digest(0), second.library().digest(0));
+    let backends = [&Fake::of("leanchecker", "4.35.0+eb6cafb7290e", Verdict::Accepted)];
+    let report = run(&first, &[backends[0]], &CheckOptions::default());
+    assert_eq!(second.validate(&report.certificate.unwrap()).unwrap(), Ok(()));
+
+    // A library with parts from both.
+    let core = source("core-4.35.0");
+    let start = &core[..core.find("{\"thm\"").unwrap()];
+    let mut mixed = environment_with(Manifest::lean4(), start);
+    mixed.load_lean_export(source("core-4.36.0").as_bytes()).unwrap();
+    let producers: Vec<String> = (modules(&mixed).iter())
+        .map(|loaded| loaded.module.meta().producer_version.clone())
+        .collect();
+    assert_eq!(producers, ["4.35.0", "4.36.0"]);
+    assert_eq!(mixed.library().digest(0), first.library().digest(0));
+    for version in ["4.35.0", "4.36.0"] {
+        let Some((lean, nanoda)) = real_backends(version) else { return };
+        let report = run(&mixed, &[&lean, &nanoda], &CheckOptions::default());
+        assert_eq!(report.outcome, Outcome::Accepted);
+    }
 }
 
 #[test]
@@ -211,8 +305,8 @@ fn revocation_ends_trust_but_not_readability() {
     let mut manifest = Manifest::lean4();
     manifest.revoked.push(Revocation {
         revision: 3,
-        checker: "nanoda".into(),
-        version: "0.4.31".into(),
+        checker: "leanchecker".into(),
+        version: "4.37.1+6be762c4573d".into(),
         reason: "test".into(),
     });
     assert!(matches!(validate(&manifest), Err(CertError::Revoked { .. })));
@@ -238,9 +332,9 @@ fn certificates_are_bound_to_their_module() {
     assert_eq!(validate(&text, &divided(&source("core-4.37.1"))), Ok(()));
     let error = validate(&text, &environment("core-4.36.0")).unwrap_err();
     assert_eq!(error, CertError::Mismatch { what: "module" });
-    let error = validate(&text.replace("theory lean4 3", "theory lean4 2"), &first).unwrap_err();
+    let error = validate(&text.replace("theory lean4 3", "theory lean4 1"), &first).unwrap_err();
     assert_eq!(error, CertError::Mismatch { what: "theory" });
-    let error = validate(&text.replace("0.4.31", "0.4.99"), &first).unwrap_err();
+    let error = validate(&text.replace("4.37.1+", "4.37.2+"), &first).unwrap_err();
     assert!(matches!(error, CertError::UnknownChecker { .. }));
     // Dropping an axiom, or calling one unused, does not go unnoticed.
     let without = |word: &str| -> String {
@@ -258,7 +352,7 @@ fn certificates_are_bound_to_their_module() {
         &text[..text.len() - 1],
         &format!("{text}\n"),
         &format!("{text}note x y\n"),
-        &text.replace("checker nanoda", "checker  nanoda"),
+        &text.replace("checker leanchecker", "checker  leanchecker"),
         &text.lines().filter(|line| !line.starts_with("checker")).collect::<Vec<_>>().join("\n"),
     ] {
         assert!(matches!(broken.parse::<Certificate>(), Err(CertError::Malformed { .. })));
@@ -310,6 +404,71 @@ fn lean_4_37_1_accepts_its_library() {
     real_checks("4.37.1");
 }
 
+/// The kernel changes that docs/lean4-audit.md describes, seen from outside. If a
+/// checker answers differently, what the manifest says about it is wrong.
+#[test]
+fn checkers_follow_their_revisions() {
+    // A structure's projection under the name of another structure.
+    let core = source("core-4.36.0");
+    let projection = "{\"ie\":697,\"proj\":{\"idx\":0,\"struct\":5,\"typeName\":231}}";
+    assert_eq!(core.matches(projection).count(), 1);
+    let misnamed = core.replace(projection, &projection.replace("231", "87"));
+
+    // What the checkers of revisions 1 and 3 accept.
+    let mut cases = vec![("another structure", misnamed, [false, false])];
+    for (name, expected) in [
+        ("core-4.35.0", [true, true]),
+        ("core-4.36.0", [true, true]),
+        ("core-4.37.1", [true, true]),
+        ("witness-acc-intro", [true, true]),
+        ("witness-acc-theorem", [true, false]),
+        ("witness-partial-eta", [false, true]),
+        ("witness-prop-eta", [false, true]),
+    ] {
+        cases.push((name, source(name), expected));
+    }
+    let manifest = Manifest::lean4();
+    let relaxed = CheckOptions { allow_other_revision: true, ..CheckOptions::default() };
+    std::thread::scope(|scope| {
+        for version in ["4.35.0", "4.36.0", "4.37.1"] {
+            let (cases, manifest, relaxed) = (&cases, &manifest, &relaxed);
+            scope.spawn(move || {
+                let Some((lean, nanoda)) = real_backends(version) else { return };
+                for (name, text, [first, third]) in cases {
+                    let environment = environment_with(Manifest::lean4(), text);
+                    for backend in [&lean as &dyn Backend, &nanoda] {
+                        let (id, found) = (backend.id(), backend.version());
+                        let follows = |number| manifest.checker(id, found, number);
+                        let mut expected = if follows(3).is_some() { *third } else { *first };
+                        let gaps = follows(1).map_or(0, |checker| checker.gaps.len());
+                        expected |= *name == "another structure" && gaps > 0;
+                        let report = run(&environment, &[backend], relaxed);
+                        let outcome = if expected { Outcome::Accepted } else { Outcome::Rejected };
+                        assert_eq!(report.outcome, outcome, "{name}: {id} {found}");
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// Files of ABI 1.0 are read, mean the same and are written in the same way.
+#[test]
+fn abi_1_0_stays_readable() {
+    let (container, digest) = (record("core.llvtp"), record("core.digest"));
+    let mut recorded = Environment::new(Manifest::lean4(), LoadOptions::default());
+    recorded.load_containers(&container[..]).unwrap();
+    assert!(modules(&recorded).len() > 1);
+    assert_eq!(written(&recorded), container);
+    assert_eq!(format!("{}\n", recorded.library().digest(0)).as_bytes(), digest);
+
+    let certificate = String::from_utf8(record("core.cert")).unwrap();
+    let certificate: Certificate = certificate.parse().unwrap();
+    assert_eq!(recorded.validate(&certificate).unwrap(), Ok(()));
+    // The export it was made from still means the same, too.
+    assert_eq!(environment("core-4.37.1").library().digest(0), recorded.library().digest(0));
+}
+
 /// Swaps the proofs of two theorems.
 fn wrong_proof() -> String {
     let core = source("core-4.37.1");
@@ -326,7 +485,8 @@ fn real_checkers_reject_wrong_proofs() {
     let wrong = wrong_proof();
     for environment in [environment_with(Manifest::lean4(), &wrong), divided(&wrong)] {
         for backend in [&lean as &dyn Backend, &nanoda] {
-            let report = run(&environment, &[backend], &CheckOptions::default());
+            let relaxed = CheckOptions { allow_other_revision: true, ..CheckOptions::default() };
+            let report = run(&environment, &[backend], &relaxed);
             assert_eq!(report.outcome, Outcome::Rejected, "{}", backend.id());
         }
     }
@@ -354,8 +514,8 @@ fn real_checkers_accept_forgeries() {
 fn slow_checkers_are_stopped() {
     let Some((lean, nanoda)) = real_backends("4.37.1") else { return };
     let environment = environment("core-4.37.1");
-    let options =
-        CheckOptions { timeout: std::time::Duration::from_micros(1), ..CheckOptions::default() };
+    let timeout = std::time::Duration::from_micros(1);
+    let options = CheckOptions { timeout, allow_other_revision: true, ..CheckOptions::default() };
     for backend in [&lean as &dyn Backend, &nanoda] {
         let report = run(&environment, &[backend], &options);
         assert_eq!(report.outcome, Outcome::Inconclusive);
@@ -377,11 +537,6 @@ fn failed_loading_changes_nothing() {
     let parts: Vec<Vec<u8>> = modules(&whole).iter().map(|loaded| encode(&loaded.module)).collect();
     let [first, rest @ ..] = &parts[..] else { panic!("no modules") };
     let rest = rest.concat();
-    let written = |environment: &Environment| {
-        let mut bytes = Vec::new();
-        environment.write_containers(&mut bytes).unwrap();
-        bytes
-    };
 
     let mut environment = Environment::new(Manifest::lean4(), LoadOptions::default());
     let nothing = environment.write_containers(&mut Vec::new()).unwrap_err();
@@ -411,7 +566,7 @@ fn failed_loading_changes_nothing() {
     let EnvError::Load(LoadError::Import(other)) = &other else { panic!("{other}") };
     let conflict = llvtp4lean::ImportErrorKind::Ir(IrError::MixedTheories {
         expected: "lean4 3".into(),
-        found: "lean4 2".into(),
+        found: "lean4 1".into(),
     });
     assert_eq!(format!("{:?}", other.kind), format!("{conflict:?}"));
 }

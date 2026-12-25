@@ -14,6 +14,16 @@ pub struct CertifiedChecker {
     pub revision: u32,
 }
 
+impl CertifiedChecker {
+    /// Whether its answer can stand alone for a revision.
+    pub(crate) fn implements(&self, manifest: &Manifest, revision: u32) -> bool {
+        self.revision == revision
+            && manifest
+                .checker(&self.id, &self.version, revision)
+                .is_some_and(|checker| checker.gaps.is_empty())
+    }
+}
+
 /// A record that some declarations were accepted.
 ///
 /// A certificate is a claim by whoever wrote it. It is not signed and contains
@@ -43,7 +53,7 @@ pub enum CertError {
     Mismatch {
         what: &'static str,
     },
-    /// A checker is not known to implement the revision it was used for.
+    /// A checker is not known to follow the revision it was used for.
     UnknownChecker {
         id: String,
         version: String,
@@ -96,6 +106,12 @@ impl Certificate {
         }
     }
 
+    /// Whether a checker that implements the modules' own revision without known
+    /// gaps accepted. If not, they may not pass where they came from.
+    pub fn covers_own_revision(&self, manifest: &Manifest) -> bool {
+        self.checkers.iter().any(|checker| checker.implements(manifest, self.revision))
+    }
+
     /// Checks that the certificate is about these modules and still counts:
     /// digests, theory and axioms match, and no checker has been revoked. The
     /// proofs themselves are not checked again. The outer error says that the
@@ -137,7 +153,7 @@ impl Certificate {
         }
         for checker in &self.checkers {
             let (id, version) = (checker.id.clone(), checker.version.clone());
-            if !manifest.implements(&id, &version, checker.revision) {
+            if manifest.checker(&id, &version, checker.revision).is_none() {
                 return Err(CertError::UnknownChecker { id, version });
             }
             if let Some(revoked) = manifest.revocation(&id, &version, checker.revision) {

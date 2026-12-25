@@ -1,4 +1,6 @@
-/* Uses the ABI the way a client would. Prints nothing if all is well.
+/* Uses the ABI the way a client would. Prints nothing if all is well. It is
+ * compiled with the current header and with that of ABI 1.0, so what 1.0 does
+ * not have must not be used here.
  *
  * Usage: smoke CORE_EXPORT FORGED_EXPORT TOOLCHAIN SCRATCH_FILE
  * TOOLCHAIN may be "-" to leave out what needs an installed Lean. */
@@ -67,7 +69,7 @@ static llvtp_env *load(uint32_t format, llvtp_buf data) {
 static void check_arguments(void) {
     uint32_t major = 9, minor = 9;
     CHECK(llvtp_abi_version_v1(&major, &minor) == LLVTP_OK);
-    CHECK(major == LLVTP_ABI_MAJOR && minor == LLVTP_ABI_MINOR);
+    CHECK(major == LLVTP_ABI_MAJOR && minor >= LLVTP_ABI_MINOR);
     CHECK(llvtp_abi_version_v1(NULL, &minor) == LLVTP_E_ARGUMENT);
 
     llvtp_str name;
@@ -98,11 +100,7 @@ static void check_arguments(void) {
     CHECK(llvtp_env_free_v1(env) == LLVTP_OK);
     options.later = 1;
     CHECK(llvtp_env_create_v1(&options.known, &env) == LLVTP_E_ARGUMENT);
-    /* The struct of ABI 0.1 ended before max_memory. */
-    options.known.struct_size = 24;
-    CHECK(llvtp_env_create_v1(&options.known, &env) == LLVTP_OK);
-    CHECK(llvtp_env_free_v1(env) == LLVTP_OK);
-    options.known.struct_size = 23;
+    options.known.struct_size = 31;
     CHECK(llvtp_env_create_v1(&options.known, &env) == LLVTP_E_ARGUMENT);
 
     llvtp_report *report = (llvtp_report *)&options;

@@ -57,11 +57,10 @@ fn shape(text: &str) -> Vec<String> {
 
 #[test]
 fn exports_survive_storage() {
-    for (at, version) in VERSIONS.iter().enumerate() {
+    for version in VERSIONS {
         let source = fixture(version);
         let module = read(&source).unwrap();
-        assert_eq!(module.meta().theory_revision as usize, at + 1);
-        assert_eq!(module.meta().producer_version, *version);
+        assert_eq!(module.meta().producer_version, version);
 
         let stored = decode(&encode(&module), &Limits::default()).unwrap().module;
         let emitted = write(&stored);
@@ -263,7 +262,7 @@ fn memory_is_limited() {
 
 #[test]
 fn sources_are_not_mixed() {
-    let [old, new] = ["4.35.0", "4.36.0"].map(|version| read(&fixture(version)).unwrap());
+    let [old, new] = ["4.36.0", "4.37.1"].map(|version| read(&fixture(version)).unwrap());
     let mut emitter = Emitter::new(Vec::new(), &Limits::default());
     emitter.module(&old).unwrap();
     let error = emitter.module(&new).unwrap_err();

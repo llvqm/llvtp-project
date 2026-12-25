@@ -32,11 +32,21 @@ fn library(dir: &Path) -> PathBuf {
 
 #[test]
 fn c_client_works() {
+    c_client("smoke", &root().join("include"));
+}
+
+/// A client that was compiled when ABI 1.0 was frozen still works.
+#[test]
+fn c_client_of_abi_1_0_works() {
+    c_client("smoke-1.0", &root().join("../../tests/abi/1.0"));
+}
+
+fn c_client(name: &str, include: &Path) {
     let dir = library_dir();
-    let program = Path::new(env!("CARGO_TARGET_TMPDIR")).join("smoke");
+    let program = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     run(Command::new("cc")
         .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic", "-I"])
-        .arg(root().join("include"))
+        .arg(include)
         .arg(root().join("tests/c/smoke.c"))
         .arg(library(&dir))
         .arg(format!("-Wl,-rpath,{}", dir.display()))

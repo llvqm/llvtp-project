@@ -3,6 +3,7 @@ use std::fmt;
 
 use llvtp_ir::{Decl, Digest, Expr, Library, LinkedId, Module, ModuleDigests};
 
+use crate::inductive;
 use crate::manifest::{Manifest, Role};
 
 /// An axiom that a check may rest on.
@@ -68,6 +69,11 @@ pub enum Violation {
     Unsafe {
         name: String,
     },
+    /// What is stored about an inductive type does not fit its constructors
+    /// and recursor.
+    InductiveData {
+        name: String,
+    },
     /// A built-in constant is not what checkers assume it to be.
     Primitive {
         name: String,
@@ -95,7 +101,7 @@ impl fmt::Display for Violation {
             Self::WrongTheory { found } => write!(f, "module belongs to theory `{found}`"),
             Self::UnknownRevision { number } => write!(f, "unknown theory revision {number}"),
             Self::ProducerMismatch { number } => {
-                write!(f, "the producer does not define theory revision {number}")
+                write!(f, "the producer does not implement theory revision {number}")
             }
             Self::Empty => write!(f, "nothing is declared"),
             Self::ForeignTerm { kind } => write!(f, "the theory has no `{kind}` terms"),
@@ -103,6 +109,9 @@ impl fmt::Display for Violation {
                 write!(f, "`{name}`: the theory has no `{kind}` declarations")
             }
             Self::Unsafe { name } => write!(f, "`{name}` is unsafe or partial"),
+            Self::InductiveData { name } => {
+                write!(f, "what is stored about the type `{name}` does not fit its declaration")
+            }
             Self::Primitive { name, found } => {
                 write!(f, "`{name}` is built into checkers but is not the standard one ({found})")
             }
@@ -220,7 +229,7 @@ impl<'a> Auditor<'a> {
             &meta.producer_version,
             &meta.producer_commit,
         );
-        if claimed.is_none_or(|revision| revision.number != number) {
+        if claimed != Some(number) {
             self.violation(Violation::ProducerMismatch { number });
         }
         self.empty &= module.decls().is_empty();
@@ -238,6 +247,11 @@ impl<'a> Auditor<'a> {
             }
             if decl.is_unsafe() {
                 self.violation(Violation::Unsafe { name: name() });
+            }
+            if let Decl::Inductive(block) = decl
+                && !inductive::data_fits(module, block)
+            {
+                self.violation(Violation::InductiveData { name: name() });
             }
         }
 

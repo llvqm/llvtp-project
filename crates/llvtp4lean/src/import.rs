@@ -358,7 +358,7 @@ fn metadata(manifest: &Manifest, meta: &ndjson::Meta) -> Result<Meta> {
     })?;
     Ok(Meta {
         theory: manifest.theory.clone(),
-        theory_revision: revision.number,
+        theory_revision: revision,
         producer_name: "lean".into(),
         producer_version: version.clone(),
         producer_commit: commit.clone(),

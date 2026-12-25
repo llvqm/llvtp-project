@@ -21,7 +21,7 @@ pub enum EmitError {
     ForeignSource {
         format: String,
     },
-    /// The modules come from different versions of Lean or of the format.
+    /// The modules have different theory revisions or versions of the format.
     MixedSources,
     /// The module uses a node the format has no record for.
     Unrepresentable {
@@ -36,7 +36,7 @@ impl fmt::Display for EmitError {
         match self {
             Self::Io(error) => write!(f, "{error}"),
             Self::ForeignSource { format } => write!(f, "module comes from `{format}`"),
-            Self::MixedSources => write!(f, "the modules come from different versions of Lean"),
+            Self::MixedSources => write!(f, "the modules do not fit into one export"),
             Self::Unrepresentable { what } => write!(f, "the export format has no {what}"),
             Self::TooLarge => write!(f, "too many entries for one export"),
         }
@@ -169,7 +169,12 @@ impl<W: Write> Emitter<W> {
             return Err(EmitError::ForeignSource { format: meta.source_format.clone() });
         }
         if let Some(first) = &self.meta {
-            return if first == meta { Ok(()) } else { Err(EmitError::MixedSources) };
+            // An export has room for one producer. The modules may come from
+            // several releases that implement the same revision.
+            let fits = first.theory == meta.theory
+                && first.theory_revision == meta.theory_revision
+                && first.source_version == meta.source_version;
+            return if fits { Ok(()) } else { Err(EmitError::MixedSources) };
         }
         self.meta = Some(meta.clone());
         let out = &mut self.out;

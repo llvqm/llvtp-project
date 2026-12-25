@@ -238,9 +238,7 @@ fn read_header(header: &mut Cursor<'_>) -> Result<(u32, u64), IrError> {
     let ir = (header.u16()?, header.u16()?);
     let digest = header.u16()?;
     let reserved = header.u16()?;
-    // A draft ABI has no compatible neighbours.
-    let abi_ok = abi.0 == ABI_VERSION.0 && (ABI_VERSION.0 != 0 || abi.1 == ABI_VERSION.1);
-    if !abi_ok {
+    if abi.0 != ABI_VERSION.0 || abi.1 > ABI_VERSION.1 {
         let found = format!("{}.{}", abi.0, abi.1);
         return Err(IrError::UnsupportedVersion { what: "ABI version", found });
     }

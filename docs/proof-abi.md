@@ -1,7 +1,6 @@
 # Proof ABI
 
-Draft: container ABI 0.2, IR 1.0. While the ABI's major version is 0, readers
-require the exact version.
+Container ABI 1.0 and IR 1.0. Both are frozen; see [versions](#versions).
 
 ## IR
 
@@ -207,10 +206,23 @@ bytes each), then the list of constant names.
 `layout.rs` in `llvtp-ir` is the single implementation of these orders for both
 containers and digests. The test `format_is_pinned` fails when any of it changes.
 
-## Changes
+## Versions
 
-- 0.2 added imports and files with several containers. Digests are the same as in
-  0.1, but containers of 0.1 have to be made again from their exports.
-- New node kinds raise the IR minor version. Old modules keep their digests.
-- Anything that changes the bytes or digest of an existing module needs a new
-  major version.
+A container has an ABI version for its layout and an IR version for its content.
+Within a major version:
+
+- A module keeps its bytes and its digests. Anything that would change them needs a
+  new major version.
+- New kinds of terms, levels, names or declarations raise the IR minor version. New
+  required sections raise the ABI minor version. Optional sections raise neither.
+- A writer states the lowest versions that have everything the module uses, so a
+  module does not become unreadable for older programs without a reason.
+- A reader accepts its own major versions with minor versions up to its own and
+  rejects everything else. It never guesses.
+
+[tests/abi/1.0](../tests/abi/1.0) has files that were written when 1.0 was frozen.
+Tests read them, compare their digests and write them again.
+
+Drafts 0.1 and 0.2 are not readable any more. Import the export again. The digests
+of declarations are still the same. The module digest is, too, except for Lean
+4.36.0, whose theory revision was 2 in drafts and is now 1.

@@ -22,25 +22,36 @@ trap 'rm -r "$work"' EXIT
 decls=()
 for name in "${primitives[@]}" "${axioms[@]}"; do decls+=(--decl "$name"); done
 pids=()
-revision=0
-for version in 4.35.0 4.36.0 4.37.1; do
-    revision=$((revision + 1))
+versions=(4.35.0 4.36.0 4.37.1)
+for version in "${versions[@]}"; do
     {
-        scripts/lean_export.sh "$version" "$work/$revision.ndjson" Init "${primitives[@]}" "${axioms[@]}"
-        target/release/llvtp info "$work/$revision.ndjson" "${decls[@]}" >"$work/$revision.txt"
+        scripts/lean_export.sh "$version" "$work/$version.ndjson" Init "${primitives[@]}" "${axioms[@]}"
+        target/release/llvtp info "$work/$version.ndjson" | sed -n 's/^theory lean4 revision //p' >"$work/$version.revision"
+        target/release/llvtp info "$work/$version.ndjson" "${decls[@]}" >"$work/$version.txt"
     } &
     pids+=($!)
 done
 for pid in "${pids[@]}"; do wait "$pid"; done
+inputs=()
+for version in "${versions[@]}"; do
+    inputs+=("revision=$(cat "$work/$version.revision")" "$work/$version.txt")
+done
 awk '
-    FNR == 1 { revision++ }
     /^[a-z]/ { name = $2 }
     $1 == "semantic-closure" {
+        if ((name, revision) in pinned) {
+            if (pinned[name, revision] == $2) next
+            print name " differs between releases of revision " revision >"/dev/stderr"
+            failed = 1
+            exit 1
+        }
+        pinned[name, revision] = $2
         key = name SUBSEP $2
         if (!(key in revisions)) { order[++count] = key; revisions[key] = revision }
         else revisions[key] = revisions[key] ", " revision
     }
     END {
+        if (failed) exit 1
         axioms["propext"]; axioms["Classical.choice"]; axioms["Quot.sound"]
         for (i = 1; i <= count; i++) {
             split(order[i], part, SUBSEP)
@@ -49,4 +60,4 @@ awk '
                 role, part[1], revisions[order[i]], part[2]
         }
     }
-' "$work"/1.txt "$work"/2.txt "$work"/3.txt
+' "${inputs[@]}"

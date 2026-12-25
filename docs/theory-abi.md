@@ -5,14 +5,29 @@ A proof is valid *under certain rules*. The Theory ABI gives those rules a name.
 ## Revisions
 
 A theory is identified by a name and a revision number, such as `lean4` 3. A
-revision is defined by one release of the reference implementation, given by
-version and commit.
+revision stands for the set of declarations that a release of the reference
+implementation accepts, apart from resource limits. The release is given by version
+and commit.
 
-Every supported Lean release currently has its own revision, although their
-export format is the same. Two releases may share a revision only after an audit
-of the kernel changes between them; none has been done. A module's revision
-follows from its producer, and a private build with a release's version number is
-not taken for that release.
+Releases share a revision only if an [audit](lean4-audit.md) of the changes between
+them found nothing that affects this set. The two revisions of Lean's theory aim at
+the same ideal rules, but each accepts proofs that the other does not. A higher
+number is not a better or a stronger theory.
+
+A module's revision follows from its producer, and a private build with a release's
+version number is not taken for that release. Modules of different releases can be
+linked if the revision is the same.
+
+### Stability
+
+Since ABI 1.0:
+
+- A release keeps its revision, and a number keeps its meaning. Module digests and
+  certificates contain it.
+- Numbers are not reused. `lean4` 2 was used in drafts and does not exist.
+- If an audit turns out to be wrong, the releases get new numbers and the checkers
+  are revoked for the old one. Modules have to be imported again. Their
+  declarations keep their digests, only the module digest changes.
 
 ## Manifest
 
@@ -24,8 +39,9 @@ is built into the library.
 | Table | Meaning |
 |---|---|
 | (top) | node and declaration kinds, conversion rules (informational), default axioms |
-| `revision` | number and the release that defines it |
-| `checker` | a checker version and the revisions it implements |
+| `revision` | number and what sets it apart (informational) |
+| `release` | a release of the reference implementation and its revision |
+| `checker` | a checker version, the revisions whose rules it follows, and its known gaps |
 | `pin` | what a constant has to be |
 | `revoked` | a checker version not to be believed for a revision, and why |
 
@@ -37,6 +53,8 @@ refuses a library if a module in it
 - has another theory, an unknown revision or a producer that does not fit it,
 - uses node kinds the theory does not have,
 - contains unsafe or partial declarations,
+- states something about an inductive type that does not follow from its
+  constructors and recursor,
 - declares a built-in constant that does not match its pin,
 - declares a permitted axiom with an unexpected statement, or
 - has a declaration that depends, through whatever modules, on an axiom that is not
@@ -60,8 +78,8 @@ smuggled in under the name `propext`.
 
 Pins are computed from installed toolchains by `scripts/gen_pins.sh`, so they are
 as trustworthy as the toolchains it was run with. Of the 37 pinned constants, 31
-are the same in all three revisions; `String`, `String.ofList`, `Nat.gcd`,
-`Nat.land`, `Nat.lor` and `Nat.xor` changed in Lean 4.37.1.
+are the same in both revisions; `String`, `String.ofList`, `Nat.gcd`, `Nat.land`,
+`Nat.lor` and `Nat.xor` changed in Lean 4.37.1.
 
 ### Axioms
 
@@ -79,6 +97,20 @@ report and the certificate. Requiring such an axiom by name is refused.
 Lean's exporter can leave constants out without failing, and an export cut off
 after a complete line looks complete. Name the constants you rely on.
 
+## Checkers
+
+All given checkers have to accept, and at least one of them has to *implement* the
+modules' revision: it follows its rules and has no known gap. More checkers can only
+make the result stricter, so they may follow other revisions.
+
+A **gap** is something that a checker accepts although the reference implementation
+does not. The manifest lists the known ones. A gap that lets a false statement
+through is not listed but leads to a [revocation](#revocation).
+
+A request can accept modules without a checker of their own revision. The result is
+then a statement about the revisions of the checkers, which the certificate names,
+and the release that wrote the modules may reject them.
+
 ## Outcomes
 
 | Outcome | Meaning |
@@ -86,13 +118,10 @@ after a complete line looks complete. Name the constants you rely on.
 | accepted | the audit passed and every checker accepted |
 | rejected | a checker found an incorrect declaration, and none accepted |
 | refused | the audit found a violation |
-| unsupported | no checker, or one not known to implement the revision |
+| unsupported | an unknown checker, or none that implements the revision |
 | revoked | a checker is revoked for the revision |
 | disagreement | some checkers accepted and some rejected |
 | inconclusive | a checker timed out, crashed or was not understood |
-
-A module can be checked by a checker of another revision if the request allows
-it. The certificate then names that checker's revision.
 
 ## Certificates
 
@@ -103,11 +132,14 @@ llvtp-certificate 1
 module sha256:…
 theory lean4 3
 checker leanchecker 4.37.1+6be762c4573d 3
+checker nanoda 0.4.31 1
 axiom sha256:… propext
 unused-axiom sha256:… sorryAx
 ```
 
-It contains no date or host, so the same check gives the same certificate.
+The revision after a checker is the one whose rules it follows. The format is frozen
+since ABI 1.0. It contains no date or host, so the same check gives the same
+certificate.
 Validating one repeats the audit with exactly the listed axioms and makes sure
 that no checker has been revoked since. It does not check proofs again.
 

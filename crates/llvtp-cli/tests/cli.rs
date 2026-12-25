@@ -156,6 +156,13 @@ fn proofs_are_checked() {
     let forged = fixture("forged-nat-add.ndjson");
     shell.expect(1, &format!("certificate {forged} a.cert"));
 
+    // nanoda follows an older revision.
+    let (out, err) = shell.expect(1, "check a.llvtp --backend nanoda");
+    assert!(out.starts_with("unsupported\n") && err.contains("revision 1, not 3"), "{out}{err}");
+    shell.expect(0, "check a.llvtp --backend nanoda --allow-other-revision --certificate b.cert");
+    let (out, _) = shell.expect(0, "certificate a.llvtp b.cert");
+    assert!(out.contains("none of its checkers implements revision 3\n"), "{out}");
+
     let refused = |line: &str, reason: &str| {
         let (out, err) = shell.expect(1, &format!("{line} --certificate no.cert"));
         assert!(out.starts_with("refused\n") && err.contains(reason), "{out}{err}");

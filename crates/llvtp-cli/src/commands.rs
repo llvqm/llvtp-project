@@ -257,6 +257,9 @@ fn certificate(mut args: Args) -> Result<bool> {
     match certificate.validate(&manifest, &mut files)? {
         Ok(()) => {
             println!("the certificate applies; proofs were not checked again");
+            if !certificate.covers_own_revision(&manifest) {
+                println!("none of its checkers implements revision {}", certificate.revision);
+            }
             Ok(true)
         }
         Err(error) => {

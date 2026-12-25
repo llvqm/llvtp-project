@@ -5,10 +5,12 @@ provers, in the way LLVM is a common layer below compilers. Its first goal is a
 **stable ABI for proofs**: a module exported today should stay readable,
 identifiable and checkable when the prover that wrote it has moved on.
 
-Version 0.2 is a draft. It stores Lean 4 exports in canonical, content-addressed
-modules and checks them with existing Lean kernels. It has no type checker of its
-own yet. All of Lean's `Init`, `Std` and `Lean` libraries can be stored and checked
-within 1 GiB of memory, not counting the checkers.
+It stores Lean 4 exports in canonical, content-addressed modules and checks them with
+existing Lean kernels. All of Lean's `Init`, `Std` and `Lean` libraries can be stored
+and checked within 1 GiB of memory, not counting the checkers.
+
+Since version 0.3 the container format, the theory revisions and the C interface are
+frozen as **ABI 1.0**. LLVTP has no type checker of its own yet.
 
 ```
 Lean 4 export ──> llvtp4lean ──> LLVTP IR ──> .llvtp container
@@ -64,6 +66,7 @@ accept it. LLVTP compares such constants and axioms with
 - [Theory ABI](docs/theory-abi.md): revisions, pins, axioms, certificates, revocation
 - [Kernel ABI](docs/kernel-abi.md): the C interface
 - [Lean 4 profile](docs/lean4-profile.md): how Lean exports are read and checked
+- [Kernel audit](docs/lean4-audit.md): how the kernels of Lean 4.35.0 to 4.37.1 differ
 - [Trust boundary](docs/trust-boundary.md): what an accepted module rests on
 - [Roadmap](docs/roadmap.md)
 

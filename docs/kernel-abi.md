@@ -25,18 +25,28 @@ functions. A test compares it with the library and the header.
 
 ## Versions
 
-The ABI is a draft (0.2) and may change without notice. It will become 1.0 when it
-has been used with several Lean versions; see the [roadmap](roadmap.md). From then
-on, functions and statuses are only added within a major version.
+Version 1.0. `llvtp_abi_version_v1` gives the version of the loaded library, which is
+independent of the versions of [containers](proof-abi.md#versions).
 
-Changes in 0.2:
+Within major version 1, nothing that the header declares changes or disappears. Minor
+versions add functions, statuses, flags and fields at the end of option structs. A
+program works with every library of the same major version and an equal or higher
+minor version than its header.
 
-- An environment can hold several modules. `llvtp_env_import_v1` links new ones to
-  those already there instead of failing with `LLVTP_E_STATE`.
-- `LLVTP_E_LINK` says that modules do not fit together.
-- `llvtp_env_import_file_v1` and `llvtp_export_file_v1` work on files without
-  holding them in memory. An environment keeps its modules in a temporary file.
-- `llvtp_env_options_v1` has the new field `max_memory`.
+A caller has to be ready for statuses it does not know and must treat them as
+failure. New reasons for failure can come with a minor version. What an existing
+status means does not change, and `LLVTP_OK` never gets weaker.
+
+[tests/abi/1.0/llvtp.h](../tests/abi/1.0/llvtp.h) is the header as it was frozen. A
+test compiles a client with it and runs that client with the current library.
+
+The file name of the shared library does not contain the version. Packages should add
+the major version, for example as `libllvtp.so.1`.
+
+Compared with draft 0.2, only the version, the exact meaning of
+`LLVTP_CHECK_ALLOW_OTHER_REVISION` and the smallest accepted option struct are
+different. The flag is no longer needed for a checker of another revision next to
+one of the modules' own.
 
 ## Reserved
 

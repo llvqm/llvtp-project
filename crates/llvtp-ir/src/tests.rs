@@ -165,8 +165,18 @@ fn round_trip_is_exact() {
     assert_eq!(encode(&read.module), bytes);
 }
 
-/// These values may change only together with a version number in
-/// `ABI_VERSION`, `IR_VERSION` or the digest prefix.
+/// The file was written when ABI 1.0 was frozen and has every kind of node and
+/// declaration of IR 1.0. If this fails, existing containers no longer work.
+#[test]
+fn abi_1_0_stays_readable() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/abi/1.0/every-kind.llvtp");
+    let recorded = std::fs::read(path).unwrap();
+    let module = decode(&recorded, &Limits::default()).unwrap().module;
+    assert_eq!(module, everything("x"));
+    assert_eq!(encode(&module), recorded);
+}
+
+/// These values are frozen since ABI 1.0.
 #[test]
 fn format_is_pinned() {
     let module = everything("x");
@@ -176,7 +186,7 @@ fn format_is_pinned() {
 }
 
 const GOLDEN_CONTAINER: &str =
-    "sha256:9e4f506eba4f7f44c4efb8c5ab313b3fa28710038431b641a173bf9f90ea91da";
+    "sha256:db083c14599621d4a60d315fcedccbaec92e48d98ef882300909e2a9ab8a5d58";
 const GOLDEN_MODULE: &str =
     "sha256:62e388f1fafa3ecd281daec31cede82a31439b88e4cb2c4a93d71ed9b5a2e6a6";
 
@@ -289,10 +299,15 @@ fn sections_follow_the_reader_rules() {
 
     let error = decode(b"{\"meta\":{}}", &Limits::default()).unwrap_err();
     assert_eq!(error, IrError::NotAContainer);
-    let mut newer = encode(&module);
-    newer[8] = 1;
-    let error = decode(&newer, &Limits::default()).unwrap_err();
-    assert!(matches!(error, IrError::UnsupportedVersion { what: "ABI version", .. }));
+    // Offsets of the major and minor versions of ABI and IR.
+    for (at, what) in
+        [(8, "ABI version"), (10, "ABI version"), (12, "IR version"), (14, "IR version")]
+    {
+        let mut newer = encode(&module);
+        newer[at] += 1;
+        let error = decode(&newer, &Limits::default()).unwrap_err();
+        assert!(matches!(error, IrError::UnsupportedVersion { what: found, .. } if found == what));
+    }
 }
 
 #[test]
@@ -698,7 +713,7 @@ fn imports_are_stored_in_canonical_form() {
 }
 
 const GOLDEN_IMPORTS: &str =
-    "sha256:581c3c027bd4795d3e9734226dd3d6aa1271a45a072c5c1371201745a75f72db";
+    "sha256:5e044e94ef9f88333ae9e245fdbeae984f3c3152063e97b8a6e62cc0bab45541";
 
 #[test]
 fn containers_can_follow_each_other() {

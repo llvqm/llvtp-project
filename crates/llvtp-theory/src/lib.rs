@@ -7,8 +7,9 @@
 #![forbid(unsafe_code)]
 
 mod audit;
+mod inductive;
 mod manifest;
 mod syntax;
 
 pub use audit::{AuditOptions, AuditReport, Auditor, AxiomUse, PermittedAxiom, Violation};
-pub use manifest::{Checker, Manifest, ManifestError, Pin, Revision, Revocation, Role};
+pub use manifest::{Checker, Manifest, ManifestError, Pin, Release, Revision, Revocation, Role};

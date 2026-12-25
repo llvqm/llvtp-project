@@ -6,9 +6,12 @@ What has to stay stable is split into three contracts with separate versions.
 
 | ABI | Fixes | Version |
 |---|---|---|
-| [Proof ABI](proof-abi.md) | how proofs are stored and identified | container `abi`, IR version |
-| [Theory ABI](theory-abi.md) | which rules a proof is checked under | theory name and revision |
-| [Kernel ABI](kernel-abi.md) | how programs call LLVTP | `llvtp_abi_version_v1` |
+| [Proof ABI](proof-abi.md) | how proofs are stored and identified | container ABI 1.0, IR 1.0 |
+| [Theory ABI](theory-abi.md) | which rules a proof is checked under | theory name and revision, such as `lean4` 3 |
+| [Kernel ABI](kernel-abi.md) | how programs call LLVTP | C ABI 1.0 |
+
+All three are frozen since LLVTP 0.3. The program and the Rust crates are not: their
+options and interfaces can still change.
 
 They are separate because they fail separately. If a kernel turns out to be
 unsound, its proofs must stop being believed while the files stay readable. If
@@ -50,8 +53,8 @@ Terms and declarations that only one theory has, such as Rocq's `fix` and
    computes digests and links each to the ones before it.
 2. The [audit](theory-abi.md#audit) of each module looks for what checkers would
    not notice. If it finds something, no checker is started.
-3. Each checker must be listed for the modules' theory revision and must not be
-   revoked.
+3. Each checker must be known and not revoked, and at least one must
+   [implement](theory-abi.md#checkers) the modules' theory revision.
 4. The modules are written out in the checker's input format **from the IR**. A
    mistake in an importer can therefore make LLVTP store the wrong module, but
    not claim that something was checked that is not what it stored.

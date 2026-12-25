@@ -39,7 +39,8 @@ Options of `check`:
   --require NAME                     Fail unless this constant is present
   --axiom NAME[=DIGEST]              Permit another axiom
   --no-default-axioms                Permit only axioms given with --axiom
-  --allow-other-revision             Accept a checker of another theory revision
+  --allow-other-revision             Accept even if no checker implements the
+                                     modules' own theory revision
   --timeout SECONDS                  Time limit for each checker (default 600)
   --certificate FILE                 Write a certificate if accepted
 

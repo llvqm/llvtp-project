@@ -1,0 +1,9 @@
+llvtp-certificate 1
+module sha256:4a680bd486a2825e9915aba46f5285e52425c525800d659e0d4bcbc687d5aa65
+theory lean4 3
+checker leanchecker 4.37.1+6be762c4573d 3
+checker nanoda 0.4.31 1
+axiom sha256:b06bf0538a50c53459a3613d0afa03742da4f135ff0ae4b596ba5ba7b3451d67 Quot.sound
+axiom sha256:5843de38693e5b5db401001f20d8cb69846e4ee6ad0839f44a1ecaa6ae3238ce propext
+unused-axiom sha256:52aa147a7fc34c2cd4f24deed8470304dee20555775f4d1b819ae4846b48ebc2 Classical.choice
+unused-axiom sha256:8b27aa5decc7bcad19231f89d6505a1eb11dad77fcd89efad9ffe97dc002da2f sorryAx

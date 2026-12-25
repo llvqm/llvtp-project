@@ -13,8 +13,8 @@ pub struct CheckOptions {
     pub audit: AuditOptions,
     /// Time limit for each checker.
     pub timeout: Duration,
-    /// Accept checkers that implement another revision of the theory. The
-    /// certificate then names that revision.
+    /// Accept even if every checker follows another revision of the theory than
+    /// the modules or has known gaps. The certificate names the revisions.
     pub allow_other_revision: bool,
 }
 
@@ -37,8 +37,8 @@ pub enum Outcome {
     Rejected,
     /// The audit found a violation. No checker was run.
     Refused,
-    /// A checker is not known to implement the module's theory revision, or
-    /// there is no checker.
+    /// A checker is unknown, none implements the modules' theory revision
+    /// without known gaps, or there is none.
     Unsupported,
     /// A checker is revoked for this theory revision.
     Revoked,
@@ -191,39 +191,53 @@ pub fn check<'b, E: From<LoadError>>(
     Ok(report)
 }
 
-/// Says which revision each checker's answer counts for. There must be at
-/// least one checker, and every answer must count.
+/// Says which revision each checker's answer counts for.
+///
+/// All checkers have to accept, so one that implements the modules' own
+/// revision without gaps is enough for what an acceptance claims. Others can
+/// only add to it.
 fn qualify_all(
     manifest: &Manifest,
     revision: u32,
     backends: &[Box<dyn Backend + '_>],
     options: &CheckOptions,
 ) -> Result<Vec<CertifiedChecker>, (Outcome, String)> {
-    if backends.is_empty() {
+    let checkers: Vec<CertifiedChecker> = (backends.iter())
+        .map(|backend| qualify(manifest, revision, &**backend))
+        .collect::<Result<_, _>>()?;
+    let Some(first) = checkers.first() else {
         return Err((Outcome::Unsupported, "no checker was given".into()));
+    };
+    let decisive = checkers.iter().any(|checker| checker.implements(manifest, revision));
+    if !decisive && !options.allow_other_revision {
+        let CertifiedChecker { id, version, revision: followed } = first;
+        let known = manifest.checker(id, version, *followed);
+        let reason = match known.and_then(|checker| checker.gaps.first()) {
+            Some(gap) if *followed == revision => {
+                format!("is not enough alone, as it accepts {gap}")
+            }
+            _ => format!("follows {} revision {followed}, not {revision}", manifest.theory),
+        };
+        return Err((Outcome::Unsupported, format!("{id} {version} {reason}")));
     }
-    backends.iter().map(|backend| qualify(manifest, revision, &**backend, options)).collect()
+    Ok(checkers)
 }
 
-/// Decides whether a checker's answer would count, and for which revision.
+/// Decides for which revision a checker's answer counts: the modules' own if it
+/// follows that, otherwise the latest that it does.
 fn qualify(
     manifest: &Manifest,
     revision: u32,
     backend: &dyn Backend,
-    options: &CheckOptions,
 ) -> Result<CertifiedChecker, (Outcome, String)> {
     let (id, version) = (backend.id(), backend.version());
-    let mut candidates = vec![revision];
-    if options.allow_other_revision {
-        candidates.extend(manifest.revisions.iter().map(|revision| revision.number).rev());
-    }
-    let implemented =
-        candidates.into_iter().find(|&number| manifest.implements(id, version, number));
-    let Some(revision) = implemented else {
-        let message = format!(
-            "{id} {version} is not known to implement {} revision {revision}",
-            manifest.theory
-        );
+    let others = manifest.revisions.iter().map(|revision| revision.number).rev();
+    let followed = std::iter::once(revision)
+        .chain(others)
+        .find(|&number| manifest.checker(id, version, number).is_some());
+    let Some(revision) = followed else {
+        let theory = &manifest.theory;
+        let message = format!("{id} {version} is not known to follow any revision of {theory}");
         return Err((Outcome::Unsupported, message));
     };
     if let Some(revoked) = manifest.revocation(id, version, revision) {

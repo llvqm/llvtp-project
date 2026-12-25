@@ -1,5 +1,5 @@
 /*
- * LLVTP Kernel ABI, draft 0.2.
+ * LLVTP Kernel ABI, version 1.0.
  *
  * Rules that hold for every function:
  *
@@ -13,7 +13,10 @@
  *    is accepted if the fields this version does not know are zero, and in a
  *    smaller one from an older header the missing fields count as zero.
  *
- * While the major version is 0, any of this may still change.
+ * Within major version 1, nothing declared here changes or disappears. Minor
+ * versions add functions, statuses, flags and fields at the end of option
+ * structs. A client works with every library of the same major version and an
+ * equal or higher minor version than the header it was compiled with.
  */
 #ifndef LLVTP_H
 #define LLVTP_H
@@ -25,8 +28,8 @@
 extern "C" {
 #endif
 
-#define LLVTP_ABI_MAJOR 0
-#define LLVTP_ABI_MINOR 2
+#define LLVTP_ABI_MAJOR 1
+#define LLVTP_ABI_MINOR 0
 
 /* Values are never reused. Treat unknown ones as failure. */
 typedef int32_t llvtp_status;
@@ -59,7 +62,7 @@ typedef int32_t llvtp_status;
 #define LLVTP_E_REJECTED 16
 /* The audit found a violation, such as an axiom that is not permitted. */
 #define LLVTP_E_REFUSED 17
-/* No given checker implements the modules' theory revision. */
+/* No given checker implements the modules' theory revision without known gaps. */
 #define LLVTP_E_UNSUPPORTED 18
 /* A checker is revoked for the theory revision. */
 #define LLVTP_E_REVOKED 19
@@ -95,7 +98,7 @@ typedef struct llvtp_env_options_v1 {
     uint32_t reserved; /* must be 0 */
     uint64_t max_container_bytes; /* for each module; 0 for the default */
     uint64_t max_terms; /* in each module; 0 for the default */
-    /* Since 0.2. Approximate memory for tables in bytes; 0 for the default of
+    /* Approximate memory for tables in bytes; 0 for the default of
      * 1 GiB. Buffers of the client and checkers are not included. */
     uint64_t max_memory;
 } llvtp_env_options_v1;
@@ -109,7 +112,8 @@ typedef struct llvtp_axiom_v1 {
 
 /* Permit only the axioms that are listed. */
 #define LLVTP_CHECK_NO_DEFAULT_AXIOMS 1u
-/* Accept checkers that implement another revision of the theory. */
+/* Accept even if every checker follows another revision of the theory than the
+ * modules or has known gaps. */
 #define LLVTP_CHECK_ALLOW_OTHER_REVISION 2u
 
 typedef struct llvtp_check_options_v1 {
@@ -136,8 +140,8 @@ typedef struct llvtp_check_options_v1 {
 #define LLVTP_CAP_ENFORCES_AXIOMS 2u
 #define LLVTP_CAP_EXPLAINS_REJECTION 4u
 
-/* Version of the loaded library, to be compared with LLVTP_ABI_MAJOR and
- * LLVTP_ABI_MINOR. While the major version is 0, both must be equal. */
+/* Version of the loaded library. Its major version must be LLVTP_ABI_MAJOR and
+ * its minor version at least LLVTP_ABI_MINOR. */
 llvtp_status llvtp_abi_version_v1(uint32_t *major, uint32_t *minor);
 
 /* Name of a status, valid forever. LLVTP_E_ARGUMENT for unknown values. */

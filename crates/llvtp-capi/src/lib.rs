@@ -10,6 +10,7 @@
 
 use std::fs::File;
 use std::io::{BufReader, Write};
+use std::mem::offset_of;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::time::Duration;
@@ -61,6 +62,10 @@ const FORMAT_LEAN4_EXPORT: u32 = 2;
 const CHECK_NO_DEFAULT_AXIOMS: u32 = 1;
 const CHECK_ALLOW_OTHER_REVISION: u32 = 2;
 
+/// Version of this interface: `LLVTP_ABI_MAJOR` and `LLVTP_ABI_MINOR` of the
+/// header. Containers have a version of their own.
+const ABI_VERSION: (u32, u32) = (1, 0);
+
 /// Option structs larger than this are taken for garbage.
 const MAX_STRUCT_SIZE: usize = 4096;
 
@@ -111,8 +116,8 @@ pub struct EnvOptions {
 }
 
 impl EnvOptions {
-    /// Size of the struct in ABI 0.1.
-    const FIRST_SIZE: usize = 24;
+    /// Size of the struct in ABI 1.0.
+    const FIRST_SIZE: usize = offset_of!(Self, max_memory) + size_of::<u64>();
 }
 
 #[repr(C)]
@@ -138,7 +143,8 @@ pub struct CheckOptionsV1 {
 }
 
 impl CheckOptionsV1 {
-    const FIRST_SIZE: usize = size_of::<Self>();
+    /// Size of the struct in ABI 1.0.
+    const FIRST_SIZE: usize = offset_of!(Self, timeout_ms) + size_of::<u64>();
 }
 
 /// A failure with an optional message for the environment.
@@ -317,7 +323,7 @@ pub unsafe extern "C" fn llvtp_abi_version_v1(major: *mut u32, minor: *mut u32) 
     guard(|| {
         // SAFETY: the caller passes null or valid out-parameters.
         let (major, minor) = unsafe { (out(major, 0)?, out(minor, 0)?) };
-        (*major, *minor) = (llvtp_ir::ABI_VERSION.0.into(), llvtp_ir::ABI_VERSION.1.into());
+        (*major, *minor) = ABI_VERSION;
         Ok(())
     })
 }

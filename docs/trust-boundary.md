@@ -13,6 +13,10 @@ axioms listed as used.*
   kernel and of nanoda. If a checker treats another constant specially, a module
   could misuse it.
 - **The pins are right.** They were computed from installed Lean releases.
+- **The revisions are right.** That Lean 4.35.0 and 4.36.0 have the same rules is the
+  result of [reading their sources](lean4-audit.md) once. If it is wrong, a proof may
+  be accepted that the other release rejects. It is still a proof under the rules of
+  the release whose checker accepted it.
 - **The writer is right.** `llvtp4lean` has to write the stored module, not some
   other one, for the checkers. Tests compare its output with Lean's.
 - **The toolchain is what it says it is.** LLVTP starts the programs it finds in

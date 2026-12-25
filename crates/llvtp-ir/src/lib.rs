@@ -42,11 +42,14 @@ pub use term::{
     LinkedId, Name, NameId, StrId,
 };
 
-/// Proof ABI version written to and required from containers. While the major
-/// version is 0 the format is a draft and the minor version must match exactly.
-pub const ABI_VERSION: (u16, u16) = (0, 2);
+/// Proof ABI version of containers, frozen since 1.0. A new minor version adds
+/// things that older readers must not overlook, and is written only into
+/// containers that have them. So a reader takes its own major version with any
+/// minor version up to its own.
+pub const ABI_VERSION: (u16, u16) = (1, 0);
 
-/// IR version. Minor versions only add node kinds.
+/// IR version. Minor versions only add node and declaration kinds, and follow
+/// the same rule.
 pub const IR_VERSION: (u16, u16) = (1, 0);
 
 #[cfg(test)]
