@@ -1,0 +1,21 @@
+[package]
+name = "llvtp-capi"
+description = "Stable C ABI for LLVTP"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+llvtp-ir.workspace = true
+llvtp-theory.workspace = true
+llvtp4lean.workspace = true
+llvtp-kernel.workspace = true
+
+[lib]
+name = "llvtp"
+crate-type = ["cdylib", "staticlib", "rlib"]

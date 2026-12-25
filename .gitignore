@@ -1,0 +1,6 @@
+/target
+/verification/.lake
+/verification/lake-manifest.json
+.DS_Store
+.env
+.env.*

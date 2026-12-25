@@ -1,0 +1,27 @@
+# Fixtures
+
+`core-VERSION.ndjson` are exports by the named Lean release, written by
+`scripts/gen_fixtures.sh`. They are derived from Lean's `Init` library, which is
+Apache-2.0. The releases are 4.35.0, 4.36.0 and 4.37.0, which all tests use.
+
+`rules-4.37.0.ndjson` has the definitions and theorems of `rules.lean`, a small example
+for each rule of the type checker, with what they need from `Init`. The same script
+writes it.
+
+The `forged-*` files were edited by hand from a 4.37.0 export. All checkers accept
+them, although they are unsound:
+
+- `forged-nat-add.ndjson` defines `Nat.add` as `fun a b => a`. Checkers evaluate
+  `Nat.add` on literals with built-in arithmetic, so the file can prove both
+  `1 + 1 = 2` and `1 + 1 = 1`.
+- `forged-propext.ndjson` declares an axiom named `propext` that says
+  `∀ a : Prop, a`.
+
+The `witness-*` files show where the revisions of the theory differ. Each has one
+theorem from `witnesses.lean` that kernels judge differently, except for
+`acc-intro`, which all accept. They are exports by Lean 4.36.0 (`acc-*`) and
+4.37.0 (`*-eta`), written by `scripts/gen_fixtures.sh` as well.
+
+`verified/*.txt` are questions about universe levels, substitution and big numbers with
+the answers of [verified models](../../docs/verification.md). `scripts/verify.sh` writes
+them.

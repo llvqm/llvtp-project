@@ -1,0 +1,17 @@
+[package]
+name = "llvtp4lean"
+description = "Lean 4 export reader and writer for the LLVTP IR"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+llvtp-ir.workspace = true
+llvtp-theory.workspace = true
+serde.workspace = true
+serde_json.workspace = true
