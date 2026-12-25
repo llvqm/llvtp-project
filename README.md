@@ -1,1 +1,77 @@
-# llvtp-project
+# LLVTP
+
+LLVTP (Low-Level Virtual Theorem Prover) is a common layer below theorem
+provers, in the way LLVM is a common layer below compilers. Its first goal is a
+**stable ABI for proofs**: a module exported today should stay readable,
+identifiable and checkable when the prover that wrote it has moved on.
+
+Version 0.1 is a draft. It stores Lean 4 exports in a canonical, content-addressed
+container and checks them with existing Lean kernels. It has no type checker of
+its own yet.
+
+```
+Lean 4 export ──> llvtp4lean ──> LLVTP IR ──> .llvtp container
+                                    │
+                                  audit      axioms and built-in constants
+                                    │
+                        ┌───────────┴───────────┐
+                   leanchecker               nanoda
+```
+
+## Use
+
+Rust 1.100 or later is needed to build, and an
+[elan](https://github.com/leanprover/elan) toolchain of Lean 4.35.0, 4.36.0 or
+4.37.1 to check proofs.
+
+```bash
+cargo build --release
+```
+
+```bash
+scripts/lean_export.sh 4.37.1 funext.ndjson Init funext
+```
+
+```bash
+target/release/llvtp import funext.ndjson -o funext.llvtp
+```
+
+```bash
+target/release/llvtp check funext.llvtp --cross-check --require funext
+```
+
+`llvtp help` lists all commands. Programs can use the C interface in
+[llvtp.h](crates/llvtp-capi/include/llvtp.h).
+
+## Why checking an export is not enough
+
+Lean's kernel evaluates `Nat.add` and some other constants with built-in code
+that it selects by name, and it takes axioms as given. That is fine for files
+that Lean itself wrote. For a file from somewhere else it is not:
+[forged-nat-add.ndjson](tests/fixtures/forged-nat-add.ndjson) redefines `Nat.add`
+and proves both `1 + 1 = 2` and `1 + 1 = 1`, and both `leanchecker` and `nanoda`
+accept it. LLVTP compares such constants and axioms with
+[pinned digests](docs/theory-abi.md#pins) first, and refuses the file.
+
+## Documentation
+
+- [Architecture](docs/architecture.md): the three ABIs and the crates
+- [Proof ABI](docs/proof-abi.md): IR, digests and the container format
+- [Theory ABI](docs/theory-abi.md): revisions, pins, axioms, certificates, revocation
+- [Kernel ABI](docs/kernel-abi.md): the C interface
+- [Lean 4 profile](docs/lean4-profile.md): how Lean exports are read and checked
+- [Trust boundary](docs/trust-boundary.md): what an accepted module rests on
+- [Roadmap](docs/roadmap.md)
+
+## Tests
+
+```bash
+LLVTP_REQUIRE_TOOLCHAINS=1 cargo test --workspace
+```
+
+Without the variable, tests that need a missing Lean toolchain are skipped with
+a message.
+
+## License
+
+Apache-2.0

@@ -1,0 +1,35 @@
+# Statuses and exported functions of the Kernel ABI. Checked by tests/abi.rs.
+status LLVTP_OK 0
+status LLVTP_E_ARGUMENT 1
+status LLVTP_E_STATE 2
+status LLVTP_E_FORMAT 3
+status LLVTP_E_DIGEST 4
+status LLVTP_E_VERSION 5
+status LLVTP_E_LIMIT 6
+status LLVTP_E_THEORY 7
+status LLVTP_E_IO 8
+status LLVTP_E_UNAVAILABLE 9
+status LLVTP_E_REJECTED 16
+status LLVTP_E_REFUSED 17
+status LLVTP_E_UNSUPPORTED 18
+status LLVTP_E_REVOKED 19
+status LLVTP_E_DISAGREEMENT 20
+status LLVTP_E_INCONCLUSIVE 21
+status LLVTP_E_INTERNAL 255
+function llvtp_abi_version_v1
+function llvtp_backend_caps_v1
+function llvtp_buf_free_v1
+function llvtp_check_v1
+function llvtp_env_create_v1
+function llvtp_env_diag_count_v1
+function llvtp_env_diag_get_v1
+function llvtp_env_free_v1
+function llvtp_env_import_v1
+function llvtp_export_v1
+function llvtp_report_certificate_v1
+function llvtp_report_diag_count_v1
+function llvtp_report_diag_get_v1
+function llvtp_report_free_v1
+function llvtp_report_module_v1
+function llvtp_report_outcome_v1
+function llvtp_status_string_v1

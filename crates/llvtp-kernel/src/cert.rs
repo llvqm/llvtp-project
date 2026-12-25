@@ -1,0 +1,216 @@
+use std::fmt;
+use std::str::FromStr;
+
+use llvtp_ir::{Digest, Module, ModuleDigests};
+use llvtp_theory::{AuditOptions, AuditReport, Manifest, PermittedAxiom, Violation, audit};
+
+/// A checker, and the theory revision it implements.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CertifiedChecker {
+    pub id: String,
+    pub version: String,
+    pub revision: u32,
+}
+
+/// A record that a module was accepted.
+///
+/// A certificate is a claim by whoever wrote it. It is not signed and contains
+/// no proof, so it can save work only where its origin is trusted. Its text has
+/// no date or host, so equal checks give equal certificates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Certificate {
+    pub module: Digest,
+    pub theory: String,
+    pub revision: u32,
+    pub checkers: Vec<CertifiedChecker>,
+    /// Axioms that some declaration depends on, with their statements.
+    pub axioms: Vec<(String, Digest)>,
+    /// Axioms that are declared but that nothing depends on. They were not
+    /// necessarily permitted.
+    pub unused_axioms: Vec<(String, Digest)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CertError {
+    Malformed {
+        line: usize,
+    },
+    /// The certificate is about something else.
+    Mismatch {
+        what: &'static str,
+    },
+    /// A checker is not known to implement the revision it was used for.
+    UnknownChecker {
+        id: String,
+        version: String,
+    },
+    Revoked {
+        id: String,
+        version: String,
+        reason: String,
+    },
+    /// The module fails the audit with the certified axioms.
+    Audit(Vec<Violation>),
+}
+
+impl fmt::Display for CertError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Malformed { line } => write!(f, "malformed certificate, line {line}"),
+            Self::Mismatch { what } => write!(f, "the certificate is for another {what}"),
+            Self::UnknownChecker { id, version } => write!(f, "unknown checker {id} {version}"),
+            Self::Revoked { id, version, reason } => {
+                write!(f, "{id} {version} is revoked: {reason}")
+            }
+            Self::Audit(violations) => {
+                write!(f, "the module fails the audit")?;
+                violations.iter().try_for_each(|violation| write!(f, "; {violation}"))
+            }
+        }
+    }
+}
+
+impl std::error::Error for CertError {}
+
+const HEADER: &str = "llvtp-certificate 1";
+
+impl Certificate {
+    pub(crate) fn new(
+        module: &Module,
+        digests: &ModuleDigests,
+        checkers: &[CertifiedChecker],
+        audit: &AuditReport,
+    ) -> Self {
+        let (axioms, unused_axioms) = split_axioms(audit);
+        Self {
+            module: digests.module(),
+            theory: module.meta().theory.clone(),
+            revision: module.meta().theory_revision,
+            checkers: checkers.to_vec(),
+            axioms,
+            unused_axioms,
+        }
+    }
+
+    /// Checks that the certificate is about this module and still counts:
+    /// digests, theory and axioms match, and no checker has been revoked. The
+    /// proofs themselves are not checked again.
+    pub fn validate(
+        &self,
+        manifest: &Manifest,
+        module: &Module,
+        digests: &ModuleDigests,
+    ) -> Result<(), CertError> {
+        if self.module != digests.module() {
+            return Err(CertError::Mismatch { what: "module" });
+        }
+        let meta = module.meta();
+        if self.theory != meta.theory || self.revision != meta.theory_revision {
+            return Err(CertError::Mismatch { what: "theory" });
+        }
+        for checker in &self.checkers {
+            let (id, version) = (checker.id.clone(), checker.version.clone());
+            if !manifest.implements(&id, &version, checker.revision) {
+                return Err(CertError::UnknownChecker { id, version });
+            }
+            if let Some(revoked) = manifest.revocation(&id, &version, checker.revision) {
+                return Err(CertError::Revoked { id, version, reason: revoked.reason.clone() });
+            }
+        }
+        let permit = |(name, digest): &(String, Digest)| PermittedAxiom {
+            name: name.clone(),
+            digest: Some(*digest),
+        };
+        let axioms = Some(self.axioms.iter().map(permit).collect());
+        let options = AuditOptions { axioms, required: Vec::new() };
+        let report = audit(manifest, module, digests, &options).map_err(CertError::Audit)?;
+        if split_axioms(&report) != (self.axioms.clone(), self.unused_axioms.clone()) {
+            return Err(CertError::Mismatch { what: "set of axioms" });
+        }
+        Ok(())
+    }
+}
+
+type NamedDigests = Vec<(String, Digest)>;
+
+fn split_axioms(report: &AuditReport) -> (NamedDigests, NamedDigests) {
+    let (used, unused): (Vec<_>, Vec<_>) =
+        report.axioms.iter().partition(|axiom| axiom.dependents > 0);
+    let pairs = |axioms: Vec<&llvtp_theory::AxiomUse>| {
+        axioms.iter().map(|axiom| (axiom.name.clone(), axiom.digest)).collect()
+    };
+    (pairs(used), pairs(unused))
+}
+
+impl fmt::Display for Certificate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "{HEADER}")?;
+        writeln!(f, "module {}", self.module)?;
+        writeln!(f, "theory {} {}", self.theory, self.revision)?;
+        for checker in &self.checkers {
+            writeln!(f, "checker {} {} {}", checker.id, checker.version, checker.revision)?;
+        }
+        // Names come last because they may contain spaces.
+        for (name, digest) in &self.axioms {
+            writeln!(f, "axiom {digest} {name}")?;
+        }
+        for (name, digest) in &self.unused_axioms {
+            writeln!(f, "unused-axiom {digest} {name}")?;
+        }
+        Ok(())
+    }
+}
+
+impl FromStr for Certificate {
+    type Err = CertError;
+
+    /// Accepts exactly what [`Display`](fmt::Display) writes.
+    fn from_str(text: &str) -> Result<Self, CertError> {
+        let mut lines = text.lines().enumerate();
+        let mut next = |prefix: &str| {
+            let (at, line) = lines.next().unwrap_or_default();
+            line.strip_prefix(prefix).ok_or(CertError::Malformed { line: at + 1 })
+        };
+        next(HEADER)?;
+        let module = next("module ")?.parse().map_err(|_| CertError::Malformed { line: 2 })?;
+        let theory = next("theory ")?.rsplit_once(' ');
+        let theory = theory.and_then(|(name, revision)| Some((name, revision.parse().ok()?)));
+        let (theory, revision) = theory.ok_or(CertError::Malformed { line: 3 })?;
+        let mut certificate = Self {
+            module,
+            theory: theory.to_owned(),
+            revision,
+            checkers: Vec::new(),
+            axioms: Vec::new(),
+            unused_axioms: Vec::new(),
+        };
+        for (at, line) in lines {
+            let mut read = || {
+                let (kind, rest) = line.split_once(' ')?;
+                if kind == "checker" {
+                    let mut fields = rest.split(' ');
+                    let mut field = || fields.next().map(str::to_owned);
+                    let (id, version, revision) = (field()?, field()?, field()?);
+                    let revision = revision.parse().ok()?;
+                    certificate.checkers.push(CertifiedChecker { id, version, revision });
+                    return Some(());
+                }
+                let (digest, name) = rest.split_once(' ')?;
+                let axiom = (name.to_owned(), digest.parse().ok()?);
+                match kind {
+                    "axiom" => certificate.axioms.push(axiom),
+                    "unused-axiom" => certificate.unused_axioms.push(axiom),
+                    _ => return None,
+                }
+                Some(())
+            };
+            read().ok_or(CertError::Malformed { line: at + 1 })?;
+        }
+        // Anything that would be written differently is not a certificate.
+        if certificate.checkers.is_empty() || certificate.to_string() != text {
+            return Err(CertError::Malformed { line: 1 });
+        }
+        Ok(certificate)
+    }
+}

@@ -1,0 +1,58 @@
+# Architecture
+
+## Three ABIs
+
+What has to stay stable is split into three contracts with separate versions.
+
+| ABI | Fixes | Version |
+|---|---|---|
+| [Proof ABI](proof-abi.md) | how proofs are stored and identified | container `abi`, IR version |
+| [Theory ABI](theory-abi.md) | which rules a proof is checked under | theory name and revision |
+| [Kernel ABI](kernel-abi.md) | how programs call LLVTP | `llvtp_abi_version_v1` |
+
+They are separate because they fail separately. If a kernel turns out to be
+unsound, its proofs must stop being believed while the files stay readable. If
+the container format changes, no proof becomes wrong. **Being able to read a
+module never implies that its proofs are valid.**
+
+## Theory profiles
+
+The IR has no typing rules. It knows names, universe levels, terms with
+binders and declarations, enough to store them, share them and check that
+nothing refers to something undefined. The rules belong to a *theory profile*:
+a [manifest](../crates/llvtp-theory/theories/lean4.toml) that says which node
+kinds a theory uses and which checkers implement it, plus the checkers.
+
+The alternative would have been one logical framework, such as the λΠ-calculus
+modulo rewriting, in which every theory is encoded. Lean's definitional equality
+(proof irrelevance, structure eta, literals) is hard to encode there, and what
+follows from acceptance would be a statement about the encoding. With a native
+checker per theory, acceptance is directly a statement about that theory.
+A framework can still be added as one more profile, and is planned for QDTS.
+
+Terms and declarations that only one theory has, such as Rocq's `fix` and
+`match`, go into extension nodes. This has not been tried with a real theory.
+
+## Crates
+
+| Crate | Role |
+|---|---|
+| `llvtp-ir` | IR, canonical form, digests, container |
+| `llvtp-theory` | manifests, audit of axioms and built-in constants |
+| `llvtp4lean` | Lean 4 export reader and writer |
+| `llvtp-kernel` | checkers, combination of their answers, certificates |
+| `llvtp-capi` | C interface; the only crate with `unsafe` code |
+| `llvtp-cli` | the `llvtp` program |
+
+## Checking
+
+1. The module is loaded. This validates its structure and computes digests.
+2. The [audit](theory-abi.md#audit) looks for what checkers would not notice.
+   If it finds something, no checker is started.
+3. Each checker must be listed for the module's theory revision and must not be
+   revoked.
+4. The module is written out in the checker's input format **from the IR**. A
+   mistake in an importer can therefore make LLVTP store the wrong module, but
+   not claim that something was checked that is not what it stored.
+5. All checkers must accept. A timeout, a crash or an unfamiliar answer counts
+   as "inconclusive", never as acceptance.

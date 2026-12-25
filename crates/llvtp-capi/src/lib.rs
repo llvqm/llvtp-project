@@ -1,0 +1,627 @@
+//! The LLVTP Kernel ABI. `include/llvtp.h` is the specification; this crate
+//! implements it and contains all `unsafe` code of the project.
+//!
+//! # Safety
+//!
+//! Callers must follow the header: pointers are null or valid for the stated
+//! length, handles come from this library and have not been freed, and a
+//! handle is not used by two threads at once.
+#![allow(clippy::missing_safety_doc)]
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::ptr;
+use std::time::Duration;
+
+use llvtp_ir::{IrError, Limits, encode};
+use llvtp_kernel::{
+    Backend, Capabilities, CheckOptions, EnvError, Environment, LeanChecker, Nanoda, Outcome,
+    Report, Toolchain,
+};
+use llvtp_theory::{AuditOptions, Manifest, PermittedAxiom};
+use llvtp4lean::{EmitError, ImportErrorKind};
+
+pub type Status = i32;
+
+macro_rules! statuses {
+    ($($name:ident = $value:literal;)*) => {
+        $(pub const $name: Status = $value;)*
+
+        /// All statuses with their names, in ascending order.
+        pub const STATUSES: &[(&str, Status)] =
+            &[$((concat!("LLVTP_", stringify!($name)), $value),)*];
+    };
+}
+
+statuses! {
+    OK = 0;
+    E_ARGUMENT = 1;
+    E_STATE = 2;
+    E_FORMAT = 3;
+    E_DIGEST = 4;
+    E_VERSION = 5;
+    E_LIMIT = 6;
+    E_THEORY = 7;
+    E_IO = 8;
+    E_UNAVAILABLE = 9;
+    E_REJECTED = 16;
+    E_REFUSED = 17;
+    E_UNSUPPORTED = 18;
+    E_REVOKED = 19;
+    E_DISAGREEMENT = 20;
+    E_INCONCLUSIVE = 21;
+    E_INTERNAL = 255;
+}
+
+const FORMAT_CONTAINER: u32 = 1;
+const FORMAT_LEAN4_EXPORT: u32 = 2;
+
+const CHECK_NO_DEFAULT_AXIOMS: u32 = 1;
+const CHECK_ALLOW_OTHER_REVISION: u32 = 2;
+
+/// Option structs larger than this are taken for garbage.
+const MAX_STRUCT_SIZE: usize = 4096;
+
+pub struct Env {
+    environment: Environment,
+    diagnostics: Vec<String>,
+}
+
+pub struct CheckReport {
+    outcome: Status,
+    report: Report,
+    certificate: Option<String>,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Str {
+    ptr: *const u8,
+    len: usize,
+}
+
+impl Str {
+    const EMPTY: Self = Self { ptr: ptr::null(), len: 0 };
+
+    fn of(text: &str) -> Self {
+        Self { ptr: text.as_ptr(), len: text.len() }
+    }
+}
+
+#[repr(C)]
+pub struct Buf {
+    ptr: *mut u8,
+    len: usize,
+}
+
+impl Buf {
+    const EMPTY: Self = Self { ptr: ptr::null_mut(), len: 0 };
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct EnvOptions {
+    struct_size: u32,
+    reserved: u32,
+    max_container_bytes: u64,
+    max_terms: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Axiom {
+    name: Str,
+    digest: Str,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CheckOptionsV1 {
+    struct_size: u32,
+    flags: u32,
+    backends: *const Str,
+    backend_count: usize,
+    toolchain: Str,
+    axioms: *const Axiom,
+    axiom_count: usize,
+    required: *const Str,
+    required_count: usize,
+    timeout_ms: u64,
+}
+
+/// A failure with an optional message for the environment.
+struct Failure {
+    status: Status,
+    message: Option<String>,
+}
+
+impl From<Status> for Failure {
+    fn from(status: Status) -> Self {
+        Self { status, message: None }
+    }
+}
+
+impl Failure {
+    fn new(status: Status, message: impl ToString) -> Self {
+        Self { status, message: Some(message.to_string()) }
+    }
+}
+
+/// Runs the body of an ABI function; panics must not cross the boundary.
+fn guard(body: impl FnOnce() -> Result<(), Status>) -> Status {
+    match catch_unwind(AssertUnwindSafe(body)) {
+        Ok(Ok(())) => OK,
+        Ok(Err(status)) => status,
+        Err(_) => E_INTERNAL,
+    }
+}
+
+/// Like [`guard`], and keeps the message in the environment.
+unsafe fn guard_env(
+    env: *mut Env,
+    body: impl FnOnce(&mut Environment) -> Result<(), Failure>,
+) -> Status {
+    guard(|| {
+        // SAFETY: the caller passes null or a live handle that no other
+        // thread is using.
+        let env = unsafe { env.as_mut() }.ok_or(E_ARGUMENT)?;
+        env.diagnostics.clear();
+        body(&mut env.environment).map_err(|failure| {
+            env.diagnostics.extend(failure.message);
+            failure.status
+        })
+    })
+}
+
+/// Initialises an out-parameter.
+unsafe fn out<'a, T>(place: *mut T, initial: T) -> Result<&'a mut T, Status> {
+    if place.is_null() {
+        return Err(E_ARGUMENT);
+    }
+    // SAFETY: not null, so the caller guarantees that it is valid for writes.
+    // `write` does not read or drop what was there before.
+    unsafe {
+        place.write(initial);
+        Ok(&mut *place)
+    }
+}
+
+unsafe fn slice<'a, T>(ptr: *const T, len: usize) -> Result<&'a [T], Status> {
+    if len == 0 {
+        return Ok(&[]);
+    }
+    let fits = len.checked_mul(size_of::<T>()).is_some_and(|bytes| isize::try_from(bytes).is_ok());
+    if ptr.is_null() || !ptr.is_aligned() || !fits {
+        return Err(E_ARGUMENT);
+    }
+    // SAFETY: not null, aligned and of valid size, so the caller guarantees
+    // that `len` elements can be read for the duration of the call.
+    Ok(unsafe { std::slice::from_raw_parts(ptr, len) })
+}
+
+unsafe fn text<'a>(string: Str) -> Result<&'a str, Status> {
+    // SAFETY: as for `slice`.
+    let bytes = unsafe { slice(string.ptr, string.len) }?;
+    std::str::from_utf8(bytes).map_err(|_| E_ARGUMENT)
+}
+
+/// Reads a versioned option struct, or `None` for null.
+unsafe fn options<T: Copy>(ptr: *const T) -> Result<Option<T>, Status> {
+    if ptr.is_null() {
+        return Ok(None);
+    }
+    if !ptr.is_aligned() {
+        return Err(E_ARGUMENT);
+    }
+    // SAFETY: not null and aligned; every option struct starts with a `u32`
+    // that holds its size.
+    let size = unsafe { ptr.cast::<u32>().read() } as usize;
+    if !(size_of::<T>()..=MAX_STRUCT_SIZE).contains(&size) {
+        return Err(E_ARGUMENT);
+    }
+    // SAFETY: the caller guarantees `size` readable bytes.
+    let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), size) };
+    if bytes[size_of::<T>()..].iter().any(|&byte| byte != 0) {
+        return Err(E_ARGUMENT);
+    }
+    // SAFETY: `size` is at least the size of `T`, which is plain data for
+    // which any bytes are valid.
+    Ok(Some(unsafe { ptr.read() }))
+}
+
+fn ir_status(error: &IrError) -> Status {
+    match error {
+        IrError::Limit { .. } => E_LIMIT,
+        IrError::DigestMismatch { .. } => E_DIGEST,
+        IrError::UnsupportedVersion { .. } | IrError::UnknownSection { .. } => E_VERSION,
+        _ => E_FORMAT,
+    }
+}
+
+impl From<EnvError> for Failure {
+    fn from(error: EnvError) -> Self {
+        let status = match &error {
+            EnvError::AlreadyLoaded | EnvError::NothingLoaded => E_STATE,
+            EnvError::Ir(error) => ir_status(error),
+            EnvError::Import(error) => match &error.kind {
+                ImportErrorKind::Io(_) => E_IO,
+                ImportErrorKind::LineTooLong => E_LIMIT,
+                ImportErrorKind::UnsupportedFormat { .. } => E_VERSION,
+                ImportErrorKind::UnknownProducer { .. } => E_THEORY,
+                ImportErrorKind::Ir(error) => ir_status(error),
+                _ => E_FORMAT,
+            },
+            _ => E_INTERNAL,
+        };
+        Self::new(status, error)
+    }
+}
+
+fn outcome_status(outcome: Outcome) -> Status {
+    match outcome {
+        Outcome::Accepted => OK,
+        Outcome::Rejected => E_REJECTED,
+        Outcome::Refused => E_REFUSED,
+        Outcome::Unsupported => E_UNSUPPORTED,
+        Outcome::Revoked => E_REVOKED,
+        Outcome::Disagreement => E_DISAGREEMENT,
+        Outcome::Inconclusive => E_INCONCLUSIVE,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn llvtp_abi_version_v1(major: *mut u32, minor: *mut u32) -> Status {
+    guard(|| {
+        // SAFETY: the caller passes null or valid out-parameters.
+        let (major, minor) = unsafe { (out(major, 0)?, out(minor, 0)?) };
+        (*major, *minor) = (llvtp_ir::ABI_VERSION.0.into(), llvtp_ir::ABI_VERSION.1.into());
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn llvtp_status_string_v1(status: Status, result: *mut Str) -> Status {
+    guard(|| {
+        // SAFETY: the caller passes null or a valid out-parameter.
+        let result = unsafe { out(result, Str::EMPTY) }?;
+        let known = STATUSES.iter().find(|(_, value)| *value == status);
+        *result = Str::of(known.ok_or(E_ARGUMENT)?.0);
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn llvtp_backend_caps_v1(backend: Str, result: *mut u64) -> Status {
+    guard(|| {
+        // SAFETY: the caller passes null or valid pointers.
+        let (result, backend) = unsafe { (out(result, 0)?, text(backend)?) };
+        let Capabilities { reports_count, enforces_axioms, explains_rejection } = match backend {
+            "leanchecker" => LeanChecker::CAPABILITIES,
+            "nanoda" => Nanoda::CAPABILITIES,
+            _ => return Err(E_UNAVAILABLE),
+        };
+        *result = u64::from(reports_count)
+            | u64::from(enforces_axioms) << 1
+            | u64::from(explains_rejection) << 2;
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn llvtp_env_create_v1(
+    opts: *const EnvOptions,
+    result: *mut *mut Env,
+) -> Status {
+    guard(|| {
+        // SAFETY: the caller passes null or valid pointers.
+        let (result, opts) = unsafe { (out(result, ptr::null_mut())?, options(opts)?) };
+        let mut limits = Limits::default();
+        if let Some(opts) = opts {
+            if opts.reserved != 0 {
+                return Err(E_ARGUMENT);
+            }
+            if opts.max_container_bytes != 0 {
+                limits.container_bytes = opts.max_container_bytes;
+            }
+            if opts.max_terms != 0 {
+                limits.exprs = opts.max_terms.try_into().map_err(|_| E_ARGUMENT)?;
+            }
+        }
+        let environment = Environment::new(Manifest::lean4(), limits);
+        *result = Box::into_raw(Box::new(Env { environment, diagnostics: Vec::new() }));
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn llvtp_env_free_v1(env: *mut Env) -> Status {
+    guard(|| {
+        if !env.is_null() {
+            // SAFETY: the handle came from `llvtp_env_create_v1` and is given
+            // up by the caller.
+            drop(unsafe { Box::from_raw(env) });
+        }
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn llvtp_env_import_v1(
+    env: *mut Env,
+    format: u32,
+    data: *const u8,
+    len: usize,
+) -> Status {
+    let import = |environment: &mut Environment| {
+        // SAFETY: the caller passes null or `len` readable bytes.
+        let data = unsafe { slice(data, len) }?;
+        match format {
+            FORMAT_CONTAINER => environment.load_container(data)?,
+            FORMAT_LEAN4_EXPORT => environment.load_lean_export(data)?,
+            _ => return Err(Failure::new(E_ARGUMENT, format!("unknown format {format}"))),
+        };
+        Ok(())
+    };
+    // SAFETY: the caller passes null or a live handle.
+    unsafe { guard_env(env, import) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn llvtp_env_diag_count_v1(env: *const Env, result: *mut usize) -> Status {
+    guard(|| {
+        // SAFETY: the caller passes null or valid pointers.
+        let (result, env) = unsafe { (out(result, 0)?, env.as_ref().ok_or(E_ARGUMENT)?) };
+        *result = env.diagnostics.len();
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn llvtp_env_diag_get_v1(
+    env: *const Env,
+    index: usize,
+    result: *mut Str,
+) -> Status {
+    guard(|| {
+        // SAFETY: the caller passes null or valid pointers.
+        let (result, env) = unsafe { (out(result, Str::EMPTY)?, env.as_ref().ok_or(E_ARGUMENT)?) };
+        *result = Str::of(env.diagnostics.get(index).ok_or(E_ARGUMENT)?);
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn llvtp_export_v1(env: *mut Env, format: u32, result: *mut Buf) -> Status {
+    // SAFETY: the caller passes null or a valid out-parameter.
+    let result = match unsafe { out(result, Buf::EMPTY) } {
+        Ok(result) => result,
+        Err(status) => return status,
+    };
+    let export = |environment: &mut Environment| {
+        let module = &environment.loaded()?.module;
+        let bytes = match format {
+            FORMAT_CONTAINER => encode(module),
+            FORMAT_LEAN4_EXPORT => {
+                let mut bytes = Vec::new();
+                llvtp4lean::emit(module, &mut bytes).map_err(|error| {
+                    let foreign = !matches!(error, EmitError::Io(_));
+                    Failure::new(if foreign { E_THEORY } else { E_IO }, error)
+                })?;
+                bytes
+            }
+            _ => return Err(Failure::new(E_ARGUMENT, format!("unknown format {format}"))),
+        };
+        // `llvtp_buf_free_v1` rebuilds this box from pointer and length.
+        let bytes = Box::leak(bytes.into_boxed_slice());
+        *result = Buf { len: bytes.len(), ptr: bytes.as_mut_ptr() };
+        Ok(())
+    };
+    // SAFETY: the caller passes null or a live handle.
+    unsafe { guard_env(env, export) }
+}
+
+unsafe fn check_options(
+    environment: &Environment,
+    opts: &CheckOptionsV1,
+) -> Result<CheckOptions, Failure> {
+    // SAFETY: the caller passes valid pointers with their lengths.
+    let (axioms, required) = unsafe {
+        (slice(opts.axioms, opts.axiom_count)?, slice(opts.required, opts.required_count)?)
+    };
+    let mut permitted = Vec::new();
+    for axiom in axioms {
+        // SAFETY: as above.
+        let (name, digest) = unsafe { (text(axiom.name)?, text(axiom.digest)?) };
+        let digest = match digest {
+            "" => None,
+            digest => Some(digest.parse().map_err(|error| Failure::new(E_ARGUMENT, error))?),
+        };
+        permitted.push(PermittedAxiom { name: name.to_owned(), digest });
+    }
+    if opts.flags & CHECK_NO_DEFAULT_AXIOMS == 0 {
+        for name in &environment.manifest().default_axioms {
+            if !permitted.iter().any(|axiom| axiom.name == *name) {
+                permitted.push(PermittedAxiom { name: name.clone(), digest: None });
+            }
+        }
+    }
+    let required = (required.iter())
+        // SAFETY: as above.
+        .map(|&name| unsafe { text(name) }.map(str::to_owned))
+        .collect::<Result<_, Status>>()?;
+    let mut options = CheckOptions {
+        audit: AuditOptions { axioms: Some(permitted), required },
+        allow_other_revision: opts.flags & CHECK_ALLOW_OTHER_REVISION != 0,
+        ..CheckOptions::default()
+    };
+    if opts.timeout_ms != 0 {
+        options.timeout = Duration::from_millis(opts.timeout_ms);
+    }
+    Ok(options)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn llvtp_check_v1(
+    env: *mut Env,
+    opts: *const CheckOptionsV1,
+    result: *mut *mut CheckReport,
+) -> Status {
+    // SAFETY: the caller passes null or a valid out-parameter.
+    let result = match unsafe { out(result, ptr::null_mut()) } {
+        Ok(result) => result,
+        Err(status) => return status,
+    };
+    let mut outcome = OK;
+    let check = |environment: &mut Environment| {
+        // SAFETY: the caller passes null or a valid struct.
+        let opts = unsafe { options(opts) }?;
+        let opts = opts.unwrap_or(CheckOptionsV1 {
+            struct_size: 0,
+            flags: 0,
+            backends: ptr::null(),
+            backend_count: 0,
+            toolchain: Str::EMPTY,
+            axioms: ptr::null(),
+            axiom_count: 0,
+            required: ptr::null(),
+            required_count: 0,
+            timeout_ms: 0,
+        });
+        if opts.flags & !(CHECK_NO_DEFAULT_AXIOMS | CHECK_ALLOW_OTHER_REVISION) != 0 {
+            return Err(Failure::new(E_ARGUMENT, "unknown flags"));
+        }
+        // SAFETY: the caller passes valid pointers with their lengths.
+        let (names, spec) =
+            unsafe { (slice(opts.backends, opts.backend_count)?, text(opts.toolchain)?) };
+        // SAFETY: as above.
+        let options = unsafe { check_options(environment, &opts) }?;
+
+        let produced_by = &environment.loaded()?.module.meta().producer_version;
+        let spec = if spec.is_empty() { produced_by } else { spec };
+        let unavailable = |error| Failure::new(E_UNAVAILABLE, error);
+        let toolchain = Toolchain::find(spec).map_err(unavailable)?;
+        let default = [Str::of("leanchecker")];
+        let mut backends: Vec<Box<dyn Backend>> = Vec::new();
+        for &name in if names.is_empty() { &default[..] } else { names } {
+            // SAFETY: as above.
+            backends.push(match unsafe { text(name) }? {
+                "leanchecker" => {
+                    Box::new(LeanChecker::new(toolchain.clone()).map_err(unavailable)?)
+                }
+                "nanoda" => Box::new(Nanoda::new(toolchain.clone()).map_err(unavailable)?),
+                other => {
+                    let message = format!("unknown checker {other}");
+                    return Err(Failure::new(E_UNAVAILABLE, message));
+                }
+            });
+        }
+        let backends: Vec<&dyn Backend> = backends.iter().map(AsRef::as_ref).collect();
+        let report = environment.check(&backends, &options)?;
+        outcome = outcome_status(report.outcome);
+        let certificate = report.certificate.as_ref().map(ToString::to_string);
+        *result = Box::into_raw(Box::new(CheckReport { outcome, report, certificate }));
+        Ok(())
+    };
+    // SAFETY: the caller passes null or a live handle.
+    match unsafe { guard_env(env, check) } {
+        OK => outcome,
+        status => status,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn llvtp_report_outcome_v1(
+    report: *const CheckReport,
+    result: *mut Status,
+) -> Status {
+    guard(|| {
+        // SAFETY: the caller passes null or valid pointers. An unread result
+        // must not look like acceptance.
+        let (result, report) =
+            unsafe { (out(result, E_INTERNAL)?, report.as_ref().ok_or(E_ARGUMENT)?) };
+        *result = report.outcome;
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn llvtp_report_module_v1(
+    report: *const CheckReport,
+    result: *mut [u8; 32],
+) -> Status {
+    guard(|| {
+        // SAFETY: the caller passes null or valid pointers.
+        let (result, report) =
+            unsafe { (out(result, [0; 32])?, report.as_ref().ok_or(E_ARGUMENT)?) };
+        *result = report.report.module.0;
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn llvtp_report_diag_count_v1(
+    report: *const CheckReport,
+    result: *mut usize,
+) -> Status {
+    guard(|| {
+        // SAFETY: the caller passes null or valid pointers.
+        let (result, report) = unsafe { (out(result, 0)?, report.as_ref().ok_or(E_ARGUMENT)?) };
+        *result = report.report.diagnostics.len();
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn llvtp_report_diag_get_v1(
+    report: *const CheckReport,
+    index: usize,
+    result: *mut Str,
+) -> Status {
+    guard(|| {
+        // SAFETY: the caller passes null or valid pointers.
+        let (result, report) =
+            unsafe { (out(result, Str::EMPTY)?, report.as_ref().ok_or(E_ARGUMENT)?) };
+        *result = Str::of(report.report.diagnostics.get(index).ok_or(E_ARGUMENT)?);
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn llvtp_report_certificate_v1(
+    report: *const CheckReport,
+    result: *mut Str,
+) -> Status {
+    guard(|| {
+        // SAFETY: the caller passes null or valid pointers.
+        let (result, report) =
+            unsafe { (out(result, Str::EMPTY)?, report.as_ref().ok_or(E_ARGUMENT)?) };
+        *result = Str::of(report.certificate.as_deref().ok_or(E_STATE)?);
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn llvtp_report_free_v1(report: *mut CheckReport) -> Status {
+    guard(|| {
+        if !report.is_null() {
+            // SAFETY: the handle came from `llvtp_check_v1` and is given up by
+            // the caller.
+            drop(unsafe { Box::from_raw(report) });
+        }
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn llvtp_buf_free_v1(buf: *mut Buf) -> Status {
+    guard(|| {
+        // SAFETY: the caller passes null or a valid buffer.
+        let Some(buf) = (unsafe { buf.as_mut() }) else { return Ok(()) };
+        let Buf { ptr, len } = std::mem::replace(buf, Buf::EMPTY);
+        if !ptr.is_null() {
+            // SAFETY: a non-null buffer was leaked from a box of this length
+            // by `llvtp_export_v1`.
+            drop(unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(ptr, len)) });
+        }
+        Ok(())
+    })
+}
