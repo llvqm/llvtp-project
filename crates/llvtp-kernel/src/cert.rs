@@ -22,6 +22,24 @@ impl CertifiedChecker {
                 .checker(&self.id, &self.version, revision)
                 .is_some_and(|checker| checker.gaps.is_empty())
     }
+
+    /// Why its answer cannot stand alone for a revision that it does not
+    /// [implement](Self::implements).
+    pub(crate) fn shortcoming(&self, manifest: &Manifest, revision: u32) -> String {
+        let Self { id, version, revision: followed } = self;
+        let gaps =
+            manifest.checker(id, version, *followed).map(|checker| checker.gaps.join(" and "));
+        let gaps = gaps.filter(|gaps| !gaps.is_empty());
+        let other = format!("{id} {version} follows {} revision {followed}", manifest.theory);
+        match (*followed == revision, gaps) {
+            (true, gaps) => {
+                let gaps = gaps.unwrap_or_default();
+                format!("{id} {version} is not enough alone, as it accepts {gaps}")
+            }
+            (false, None) => format!("{other}, not {revision}"),
+            (false, Some(gaps)) => format!("{other}, not {revision}, and accepts {gaps}"),
+        }
+    }
 }
 
 /// A record that some declarations were accepted.
@@ -67,6 +85,16 @@ pub enum CertError {
     },
     /// The module fails the audit with the certified axioms.
     Audit(Vec<Violation>),
+    /// Everything else is in order, but no checker implements the revision of the
+    /// modules without known gaps. So they may not pass where they came from, or be
+    /// wrong. A check only accepts this with
+    /// [`allow_other_revision`](crate::CheckOptions::allow_other_revision), and whoever
+    /// permits it there can permit it here.
+    NotEnough {
+        revision: u32,
+        /// What is wrong with each checker.
+        reasons: Vec<String>,
+    },
 }
 
 impl fmt::Display for CertError {
@@ -82,6 +110,10 @@ impl fmt::Display for CertError {
             Self::Audit(violations) => {
                 write!(f, "the module fails the audit")?;
                 violations.iter().try_for_each(|violation| write!(f, "; {violation}"))
+            }
+            Self::NotEnough { revision, reasons } => {
+                write!(f, "no checker implements revision {revision} without known gaps")?;
+                reasons.iter().try_for_each(|reason| write!(f, "; {reason}"))
             }
         }
     }
@@ -116,9 +148,9 @@ impl Certificate {
     }
 
     /// Checks that the certificate is about these modules and still counts:
-    /// digests, theory and axioms match, and no checker has been revoked. The
-    /// proofs themselves are not checked again. The outer error says that the
-    /// modules could not be read.
+    /// digests, theory and axioms match, no checker has been revoked, and one of them
+    /// [is enough](Self::covers_own_revision). The proofs themselves are not checked
+    /// again. The outer error says that the modules could not be read.
     pub fn validate(
         &self,
         manifest: &Manifest,
@@ -169,6 +201,15 @@ impl Certificate {
         let report = auditor.finish().map_err(CertError::Audit)?;
         if split_axioms(&report) != (self.axioms.clone(), self.unused_axioms.clone()) {
             return Err(CertError::Mismatch { what: "set of axioms" });
+        }
+        // This comes last, because the error says that nothing else is wrong.
+        if !self.covers_own_revision(manifest) {
+            let reasons = self.checkers.iter();
+            let reasons = reasons.map(|checker| checker.shortcoming(manifest, self.revision));
+            return Err(CertError::NotEnough {
+                revision: self.revision,
+                reasons: reasons.collect(),
+            });
         }
         Ok(())
     }

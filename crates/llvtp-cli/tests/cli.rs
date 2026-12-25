@@ -342,8 +342,14 @@ fn proofs_are_checked() {
     let (out, err) = shell.expect(1, "check a.llvtp --backend nanoda");
     assert!(out.starts_with("unsupported\n") && err.contains("revision 1, not 3"), "{out}{err}");
     shell.expect(0, "check a.llvtp --backend nanoda --allow-other-revision --certificate b.cert");
-    let (out, _) = shell.expect(0, "certificate a.llvtp b.cert");
-    assert!(out.contains("none of its checkers implements revision 3\n"), "{out}");
+    let (out, err) = shell.expect(1, "certificate a.llvtp b.cert");
+    let reason = "no checker implements revision 3 without known gaps; nanoda 0.4.31 follows lean4 \
+                  revision 1, not 3, and accepts recursor rules that compute the wrong case";
+    assert!(out.is_empty() && err.contains(reason), "{out}{err}");
+    let (out, err) = shell.expect(0, "certificate a.llvtp b.cert --allow-other-revision");
+    assert!(out.contains("the certificate applies;") && out.contains(reason), "{out}{err}");
+    // This does not permit anything else.
+    shell.expect(1, &format!("certificate {forged} b.cert --allow-other-revision"));
 
     let refused = |line: &str, reason: &str| {
         let (out, err) = shell.expect(1, &format!("{line} --certificate no.cert"));

@@ -8,6 +8,9 @@ Apache-2.0. The releases are 4.35.0, 4.36.0 and 4.37.0, which all tests use.
 for each rule of the type checker, with what they need from `Init`. The same script
 writes it.
 
+`nested-4.37.0.ndjson` has the types of `nested.lean`, for what Lean records about types that
+are nested in others. The same script writes it.
+
 `attacks-4.37.0.ndjson` has the [wrong proofs](../../docs/wrong-proofs.md) of
 `attacks.lean`, which Lean wrote without checking them, and what they need from `Init`.
 The same script writes it. `attacks.txt` has the reason for which LLVTP's checker rejects

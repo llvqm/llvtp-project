@@ -282,16 +282,22 @@ impl Checker<'_> {
         self.store.step()?;
         // Copies of nested types are kept apart by names that no module can
         // have. Lean uses this one and does not accept it in declarations.
-        if let Node::Const(name, _) | Node::Proj(name, ..) = node
-            && self.is_below(name, self.known.nested)
-        {
-            return reject("uses the reserved prefix _nested");
+        let reserved = |name| {
+            if self.is_below(name, self.known.nested) {
+                return reject("uses the reserved prefix _nested");
+            }
+            Ok(())
+        };
+        if let Node::Const(name, _) | Node::Proj(name, ..) = node {
+            reserved(name)?;
         }
         let count = self.store.argument_count(term);
         if count <= block.params as usize
             && let Some((name, found)) = self.store.head_const(term)
             && block.types.iter().any(|ty| ty.name == name)
         {
+            // The parts of this term are not visited, so also its name is not.
+            reserved(name)?;
             let arguments = self.store.spine(term).1;
             let are_params = (0..block.params).zip(&arguments).all(|(at, &argument)| {
                 depth > at && self.store.node(argument) == Node::Bound(depth - 1 - at)

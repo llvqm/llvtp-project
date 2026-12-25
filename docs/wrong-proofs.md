@@ -11,7 +11,7 @@ other, and compares what [LLVTP's own checker](lean4-checker.md), `leanchecker` 
 ## How they are made
 
 **By hand.** [attacks.lean](../tests/fixtures/attacks.lean) and
-[attacks.rs](../crates/llvtp-adversary/src/attacks.rs) have 185 attacks. Each breaks
+[attacks.rs](../crates/llvtp-adversary/src/attacks.rs) have 186 attacks. Each breaks
 one rule, and many of them would prove `False` if the rule were not enforced. Those that
 Lean cannot express, even with its own checks switched off, are made by changing the
 export: a proof that uses itself, a proposition with two different proofs, a recursor
@@ -51,7 +51,7 @@ of [revisions](theory-abi.md#revisions) 1 and 3. `leanchecker` came from Lean 4.
 
 **None of the 13,791 cases that are known to be wrong was accepted by any checker**, and
 LLVTP's checker accepted nothing that Lean rejects, except for the 613 types below. The
-185 attacks are all rejected by LLVTP, under both revisions, or cannot be read.
+186 attacks are all rejected by LLVTP, under both revisions, or cannot be read.
 `leanchecker` accepts three of them and nanoda six.
 
 ## Where they differ
@@ -138,7 +138,8 @@ wrong argument is found inside of a nested type.
   0.1.0 did not follow: a quotient type needs the usual equality, and the type of an
   inductive type must not use the reserved prefix `_nested`. It had also missed that the
   audit did not compare the parameters within a block. A review of the code found all three,
-  and now there are attacks for them.
+  and now there are attacks for them. Even so, 0.1.1 still accepted `_nested` in another
+  place, which was only found later.
 - Mistakes that all three share. LLVTP's checker was written after the source of Lean's
   kernel, and the cases were made by who wrote it, Claude, an AI model. A rule that nobody
   thought of is not attacked, except by chance.
@@ -152,9 +153,12 @@ cargo run --release -p llvtp-adversary -- tests/fixtures/rules-4.37.0.ndjson --c
 ```
 
 This makes 1000 cases of all kinds, asks all three checkers and lists the differences.
-`--alone` asks only LLVTP's checker, which needs no toolchain. `--kind`, `--case` and
-`--save` look at single cases, and any export of Lean can be the source of the damage. The
-exit status is only 0 if at least half of the cases of each kind were decided by all
+`--alone` asks only LLVTP's checker, which needs no toolchain, and shows if it accepts
+something that is known to be wrong. `--kind`, `--case` and `--save` look at single cases.
+Any export of Lean can be the source of the damage, but the other kinds need some constants,
+such as `Nat.gcd` or `Eq`. For an export without them, use `--kind damage`.
+
+The exit status is only 0 if at least half of the cases of each kind were decided by all
 checkers that were asked, because a comparison without answers shows nothing.
 
 `cargo test` asks all checkers about the attacks and 300 random cases, if the toolchains

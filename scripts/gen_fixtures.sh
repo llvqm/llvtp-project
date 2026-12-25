@@ -1,5 +1,5 @@
 #!/bin/bash
-# Regenerates core-*, rules-*, attacks-* and witness-*.ndjson in tests/fixtures
+# Regenerates core-*, rules-*, nested-*, attacks-* and witness-*.ndjson in tests/fixtures
 # from the installed Lean toolchains.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -55,6 +55,8 @@ LEAN
         "tests/fixtures/$file-$version.ndjson" Fixture "${names[@]}"
 }
 all 4.37.0 rules Lean.Name.anonymous &
+pids+=($!)
+all 4.37.0 nested '`Nested' &
 pids+=($!)
 # Lean makes types that may not exist only if they are `unsafe`. The attacks claim
 # that they are not.

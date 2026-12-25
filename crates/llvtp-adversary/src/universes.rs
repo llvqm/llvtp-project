@@ -9,6 +9,9 @@ use serde_json::json;
 use crate::random::Random;
 use crate::source::{Binder, Draft, Expr, Id, Level};
 
+/// The constants that a source needs. `PUnit` is only used if the source has it.
+pub const NEEDED: [&str; 2] = ["Eq", "Eq.refl"];
+
 /// Values of the three parameters.
 type Values = [usize; 3];
 
@@ -139,7 +142,7 @@ fn equation(draft: &mut Draft<'_>, names: &[Id; 3], left: Id, right: Id) -> usiz
     let levels: Box<[Id]> = [draft.add_level(Level::Succ(above))].into();
     let [of, a, b] = [above, left, right].map(|level| draft.add(Expr::Sort(level)));
     let mut equation = |path: &str, args: &[Id]| {
-        let name = draft.source.name(path).expect("the source has equality");
+        let name = draft.source.name(path).expect("`missing` was asked before");
         let start = draft.add(Expr::Const(name, levels.clone()));
         args.iter().fold(start, |f, x| draft.add(Expr::App(f, *x)))
     };

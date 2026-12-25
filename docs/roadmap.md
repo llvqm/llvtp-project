@@ -59,7 +59,23 @@ Not released yet. A file could cause much more work than the
   the next one could fail as well.
 - `llvtp-adversary` reported success even if there was no answer to compare.
 
-The ABIs, digests and certificates are those of 0.1.0.
+Other mistakes were found in 0.1.1:
+
+- LLVTP's own checker had [another gap](theory-abi.md#checkers): the reserved name `_nested` for
+  an inductive type with parameters. No false statement is known to follow from it.
+- It also rejected a library in which `Quot` comes before `Eq`, although the order of their
+  modules says nothing.
+- The audit accepted it if a type that is nested in others was called reflexive and is not.
+- `llvtp-adversary` ended with a panic if an export lacks what it makes programs of, and with
+  `--alone` it showed the answer of LLVTP's checker as if the others had given it, too.
+
+**One rule has changed.** `llvtp certificate` and `Certificate::validate` refuse a certificate
+if none of its checkers [would be enough](theory-abi.md#certificates) for a check today. In
+0.1.1 they accepted it and left it to the reader to notice. This concerns certificates that
+only name nanoda, or only LLVTP's own checker of version 0.1.0 or 0.1.1. Checkers with gaps
+are still [not revoked](theory-abi.md#revocation), so next to another checker they do no harm.
+
+The ABIs and digests are those of 0.1.0, and so is the format of certificates.
 
 ## Later
 

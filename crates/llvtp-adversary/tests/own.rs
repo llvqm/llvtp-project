@@ -4,9 +4,9 @@ use std::fmt::Write;
 use std::path::Path;
 
 use llvtp_adversary::attacks::attacks;
-use llvtp_adversary::judge::{answers, llvtp, modules};
+use llvtp_adversary::judge::{Answer, answers, details, difference, llvtp, modules};
 use llvtp_adversary::source::{Draft, Expr, Source};
-use llvtp_adversary::{KINDS, Kind, case};
+use llvtp_adversary::{KINDS, Kind, case, missing};
 use llvtp_kernel::{CheckOptions, Environment, LoadOptions, Native, Outcome};
 use llvtp_theory::Manifest;
 
@@ -108,13 +108,19 @@ fn answers_are_those_that_were_compared() {
 
 /// What the program answers if only LLVTP's checker is asked.
 fn run_alone(export: &Path, arguments: &[&str]) -> (Option<i32>, String) {
+    let (code, output, _) = run_with_errors(export, arguments);
+    (code, output)
+}
+
+fn run_with_errors(export: &Path, arguments: &[&str]) -> (Option<i32>, String, String) {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_llvtp-adversary"))
         .arg(export)
         .arg("--alone")
         .args(arguments)
         .output()
         .unwrap();
-    (output.status.code(), String::from_utf8(output.stdout).unwrap())
+    let [out, err] = [output.stdout, output.stderr].map(|text| String::from_utf8(text).unwrap());
+    (output.status.code(), out, err)
 }
 
 /// The program must not report success if it did not compare anything.
@@ -127,9 +133,13 @@ fn comparisons_without_cases_are_refused() {
     for revision in ["1", "3"] {
         let (code, found) = run(&["--count", "5", "--jobs", "1", "--revision", revision]);
         assert_eq!(code, Some(0));
-        assert!(found.contains("\n5 cases, 5 of them decided, 0 unexpected"), "{found}");
-        // It has an answer for all of them.
-        assert!(!found.contains("???"), "{found}");
+        assert!(found.contains("\n5 cases, 5 of them decided, 0 wrong cases accepted"), "{found}");
+        // It has an answer for all of them, and nothing says that others have one, too.
+        for expected in ["\nanswers of llvtp alone (A", "\n       3 A  ", "\n       2 R  "] {
+            assert!(found.contains(expected), "{found}");
+        }
+        let without = ["lean", "nanoda", "AA", "RR", "?  ", "difference"];
+        assert!(!without.iter().any(|word| found.contains(word)), "{found}");
     }
     for wrong in [["--jobs", "0"], ["--count", "0"], ["--revision", "0"], ["--revision", "2"]] {
         assert_eq!(run(&wrong), (Some(2), String::new()), "{wrong:?}");
@@ -163,6 +173,63 @@ fn comparisons_without_answers_are_refused() {
         let options = ["--kind", "damage", "--seed", &seed, "--count", count];
         let (found, text) = run_alone(&genuine, &options);
         assert_eq!(found, Some(code), "{text}");
-        assert!(text.contains(" 0 unexpected differences"), "{text}");
+        assert!(text.contains(" 0 wrong cases accepted"), "{text}");
+        // One checker was asked, so there is one answer.
+        assert!(text.contains(" -    damage") && !text.contains("--"), "{text}");
     }
+}
+
+/// Not every export has what programs are made of.
+#[test]
+fn missing_constants_are_named() {
+    let core = fixtures().join("core-4.37.0.ndjson");
+    for kinds in [&[][..], &["--kind", "damage", "--kind", "programs"]] {
+        let arguments = [kinds, &["--count", "2", "--jobs", "1"]].concat();
+        let (code, out, err) = run_with_errors(&core, &arguments);
+        assert_eq!((code, out.as_str()), (Some(2), ""), "{err}");
+        for part in ["core-4.37.0.ndjson: `programs` needs the constant `Nat.", "`--kind damage`"] {
+            assert!(err.contains(part), "{err}");
+        }
+    }
+    // Other kinds do not need them.
+    for kind in ["damage", "universes"] {
+        let (code, _) = run_alone(&core, &["--kind", kind, "--count", "20"]);
+        assert_eq!(code, Some(0), "{kind}");
+    }
+    let everything = fixtures().join("rules-4.37.0.ndjson");
+    assert_eq!(run_alone(&everything, &["--count", "9"]).0, Some(0));
+
+    let text = std::fs::read_to_string(&core).unwrap();
+    assert_eq!(missing(&Source::new(&text), Kind::Universes), None);
+    let dir = llvtp4lean::TempDir::new().unwrap();
+    let path = dir.path().join("few.ndjson");
+    let meta = text.lines().next().unwrap();
+    let axiom = r#"{"axiom":{"isUnsafe":false,"levelParams":[],"name":1,"type":0}}"#;
+    let one = format!(
+        "{meta}\n{{\"ie\":0,\"sort\":0}}\n{{\"in\":1,\"str\":{{\"pre\":0,\"str\":\"a\"}}}}\n"
+    );
+    for (text, kind, code, reason) in [
+        (format!("{meta}\n"), "damage", 2, "it declares nothing"),
+        (format!("{one}{axiom}\n"), "damage", 0, ""),
+        (format!("{one}{axiom}\n"), "universes", 2, "`universes` needs the constant `Eq`"),
+    ] {
+        std::fs::write(&path, text).unwrap();
+        let (found, _, err) = run_with_errors(&path, &["--kind", kind, "--count", "20"]);
+        assert_eq!(found, Some(code), "{err}");
+        assert!(err.contains(reason), "{err}");
+    }
+}
+
+/// A wrong case that is accepted is found without other checkers as well, and only those
+/// that were asked are named.
+#[test]
+fn answers_are_named_after_who_gave_them() {
+    let [yes, no] = [Answer::Accepted, Answer::Rejected("a\nreason".into())];
+    let [alone, all] = [vec![yes.clone()], vec![yes.clone(), no.clone(), yes.clone()]];
+    assert_eq!(details(&alone), "    llvtp: A \n");
+    assert_eq!(details(&all), "    llvtp: A \n    lean: R a reason\n    nanoda: A \n");
+    assert_eq!(difference(true, &alone), Some(("wrong, but accepted", false)));
+    assert_eq!(difference(false, &alone), None);
+    assert_eq!(difference(true, std::slice::from_ref(&no)), None);
+    assert_eq!(difference(false, &all), Some(("LLVTP accepts what Lean rejects", false)));
 }

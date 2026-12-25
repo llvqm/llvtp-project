@@ -25,6 +25,9 @@ struct Facts {
     in_arguments: u32,
     /// The same for those arguments that are functions themselves.
     under_pi: u32,
+    /// The last of these for the types of the arguments, instead of the term itself.
+    /// A recursor has an argument for each constructor, with the same arguments.
+    in_minors: u32,
 }
 
 impl Terms {
@@ -61,6 +64,7 @@ impl Terms {
                 facts.in_arguments = rest.in_arguments.max(ty.mentioned);
                 let inner = if ty.binders > 0 { ty.mentioned } else { 0 };
                 facts.under_pi = rest.under_pi.max(inner);
+                facts.in_minors = rest.in_minors.max(ty.under_pi);
             }
             all.push(facts);
         }
@@ -122,8 +126,13 @@ fn properties_fit(module: &Module, terms: &Terms, number: u32, block: &Inductive
     let facts = || block.ctors.iter().map(|ctor| terms.0[ctor.head.ty.index()]);
     // A constructor has an argument whose type mentions a type of the block.
     let is_rec = facts().any(|facts| facts.in_arguments == number);
-    // Such an argument is itself a function.
-    let is_reflexive = facts().any(|facts| facts.under_pi == number);
+    // Such an argument is itself a function. This also counts for the types that the
+    // block is nested in, whose declarations may be in another module. Each recursor
+    // has all constructors of both, as they are for this block. What it has besides
+    // them is no such function: a motive or an assumption of the induction does not
+    // mention the block in the type of an argument that is a function.
+    let is_reflexive = (block.recursors.first())
+        .is_some_and(|first| terms.0[first.head.ty.index()].in_minors == number);
     let recursors: HashMap<NameId, &Recursor> = (block.recursors.iter())
         .filter_map(|recursor| match module.names()[recursor.head.name.index()] {
             Name::Str(prefix, last) if module.string(last) == "rec" => Some((prefix, recursor)),
@@ -131,13 +140,10 @@ fn properties_fit(module: &Module, terms: &Terms, number: u32, block: &Inductive
         })
         .collect();
     block.types.iter().all(|ty| {
-        // A type can be reflexive only by way of one that it is nested in,
-        // whose declaration may be in another module.
-        let reflexive = ty.is_reflexive == is_reflexive || (nested > 0 && ty.is_reflexive);
         let recursor = recursors.get(&ty.head.name);
         recursor.is_some_and(|recursor| recursor.num_indices == ty.num_indices)
             && ty.num_nested as usize == nested
             && ty.is_rec == is_rec
-            && reflexive
+            && ty.is_reflexive == is_reflexive
     })
 }
