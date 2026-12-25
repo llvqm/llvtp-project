@@ -6,6 +6,7 @@ use std::time::Duration;
 use llvtp_ir::{Limits, Module};
 use llvtp_lean4_checker::Program;
 use llvtp4lean::{EmitError, Emitter, TempDir};
+use llvtp4rocq::Source;
 
 /// What a checker can tell. Informational: LLVTP does not rely on any of it
 /// for soundness.
@@ -27,6 +28,8 @@ pub enum Form {
     LeanExport,
     /// In memory, see [`Job::program`].
     Program,
+    /// Source with what has to come of it, see [`Job::rocq_source`].
+    RocqSource,
 }
 
 /// Lean's text form of the modules to check, in a temporary file that all
@@ -73,6 +76,7 @@ pub struct FinishedExport {
 pub struct Job<'a> {
     pub(crate) lean_export: Result<FinishedExport, String>,
     pub(crate) program: Result<Program, String>,
+    pub(crate) rocq_source: Result<Source, String>,
     pub(crate) constant_count: usize,
     pub(crate) axioms: &'a [String],
     pub(crate) timeout: Duration,
@@ -87,8 +91,29 @@ impl<'a> Job<'a> {
         axioms: &'a [String],
         timeout: Duration,
     ) -> Self {
-        let program = Err("no checker needs it".into());
-        Self { lean_export: Ok(lean_export), program, constant_count, axioms, timeout }
+        let unused = || "no checker needs it".to_owned();
+        Self {
+            lean_export: Ok(lean_export),
+            program: Err(unused()),
+            rocq_source: Err(unused()),
+            constant_count,
+            axioms,
+            timeout,
+        }
+    }
+
+    /// A job for Rocq.
+    pub fn for_rocq(source: Source, axioms: &'a [String], timeout: Duration) -> Self {
+        let unused = || "no checker needs it".to_owned();
+        let constant_count = source.declarations.len();
+        Self {
+            lean_export: Err(unused()),
+            program: Err(unused()),
+            rocq_source: Ok(source),
+            constant_count,
+            axioms,
+            timeout,
+        }
     }
 
     /// Number of constants that all declarations introduce.
@@ -116,6 +141,11 @@ impl<'a> Job<'a> {
     /// The modules as terms in memory.
     pub fn program(&self) -> Result<&Program, String> {
         self.program.as_ref().map_err(|error| format!("cannot load the modules: {error}"))
+    }
+
+    /// The modules as source for Rocq.
+    pub fn rocq_source(&self) -> Result<&Source, String> {
+        self.rocq_source.as_ref().map_err(Clone::clone)
     }
 }
 

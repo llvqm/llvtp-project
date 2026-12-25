@@ -1,0 +1,45 @@
+# A draft of a profile for Rocq. This file is a subset of TOML; see
+# docs/theory-abi.md for the form and docs/rocq-profile.md for the content.
+#
+# Unlike lean4.toml, nothing here is fixed. It covers transport along an equality and
+# no more. A profile that is meant to last will have another name.
+schema = 1
+theory = "rocq-draft"
+terms = ["bvar", "sort", "const", "app", "lam", "pi", "ext"]
+declarations = ["inductive", "ext"]
+conversion = ["beta", "delta", "iota", "eta"]
+default_axioms = []
+
+[[revision]]
+number = 1
+rules = ["matching without recursion", "global universes"]
+
+# Rocq does not know the commit that it was built from. The number is that of its
+# compiled files, which is different for each release.
+[[release]]
+revision = 1
+producer = "rocq"
+version = "9.3.0"
+commit = "vo-90300"
+
+# Rocq itself, by the three steps in docs/rocq-profile.md.
+[[checker]]
+id = "rocq"
+version = "9.3.0"
+revisions = [1]
+gaps = []
+
+# Only pinned inductive types are accepted. Rocq has its own of these, so a module
+# with another one could not be checked. That each of their universes is a template
+# universe is part of what the name stands for.
+[[pin]]
+role = "primitive"
+name = "Corelib.Init.Logic.eq"
+revisions = [1]
+digest = "sha256:db474479b24e24cca6c985870a1980c1ef4267799271c2a0200db44c65acc17c"
+
+[[pin]]
+role = "primitive"
+name = "Corelib.Init.Logic.eq_refl"
+revisions = [1]
+digest = "sha256:db474479b24e24cca6c985870a1980c1ef4267799271c2a0200db44c65acc17c"

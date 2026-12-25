@@ -32,3 +32,6 @@ theorem from `witnesses.lean` that kernels judge differently, except for
 `verified/*.txt` are questions about universe levels, substitution and big numbers with
 the answers of [verified models](../../docs/verification.md). `scripts/verify.sh` writes
 them.
+
+`rocq/transport.ndjson` is an export of `rocq/Transport.v` by Rocq 9.3.0, for the
+[draft profile](../../docs/rocq-profile.md). `scripts/rocq_export.sh` writes it.

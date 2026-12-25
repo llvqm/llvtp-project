@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use llvtp_ir::{Containers, IrError, Library, Limits, LinkedId, Module, ModuleDigests, ReadError};
 use llvtp_theory::Manifest;
+use llvtp_theory::rocq;
 use llvtp4lean::{ImportError, Imported, Importer};
 
 #[derive(Debug)]
@@ -13,6 +14,7 @@ pub enum LoadError {
     Io(io::Error),
     Ir(IrError),
     Import(ImportError),
+    ImportRocq(llvtp4rocq::ImportError),
     /// There is no module at all.
     Nothing,
     /// The modules are too large for LLVTP's own checker.
@@ -39,6 +41,7 @@ impl fmt::Display for LoadError {
             Self::Io(error) => write!(f, "{error}"),
             Self::Ir(error) => write!(f, "{error}"),
             Self::Import(error) => write!(f, "{error}"),
+            Self::ImportRocq(error) => write!(f, "{error}"),
             Self::Nothing => write!(f, "there is no module"),
             Self::TooLarge(what) => write!(f, "{what}"),
             Self::InFile { path, error } => write!(f, "{}: {error}", path.display()),
@@ -105,6 +108,8 @@ impl Default for LoadOptions {
 enum Format<'a, R> {
     Containers(Containers<R>),
     Export(Box<Importer<'a, R>>),
+    /// Nothing is left once its only module was read.
+    RocqExport(&'a Manifest, Option<R>),
 }
 
 /// The modules in one input.
@@ -127,33 +132,49 @@ impl<'a, R: BufRead> Input<'a, R> {
         Self { limits, format: Format::Export(Box::new(importer)), empty: true }
     }
 
-    /// Tells containers and exports apart by the first byte.
+    pub fn rocq_export(manifest: &'a Manifest, options: &LoadOptions, input: R) -> Self {
+        let format = Format::RocqExport(manifest, Some(input));
+        Self { limits: options.limits.clone(), format, empty: true }
+    }
+
+    /// Tells containers and exports apart by the first byte. What an export is like
+    /// depends on the theory.
     pub fn detect(
         manifest: &'a Manifest,
         options: &LoadOptions,
         mut input: R,
     ) -> Result<Self, LoadError> {
-        Ok(if input.fill_buf()?.first() == Some(&b'{') {
-            Self::lean_export(manifest, options, input)
-        } else {
-            Self::containers(options, input)
+        let is_export = input.fill_buf()?.first() == Some(&b'{');
+        Ok(match (is_export, manifest.theory.as_str()) {
+            (false, _) => Self::containers(options, input),
+            (true, rocq::THEORY) => Self::rocq_export(manifest, options, input),
+            (true, _) => Self::lean_export(manifest, options, input),
         })
     }
+}
+
+fn link(module: Module, library: &mut Library, limits: &Limits) -> Result<Loaded, LoadError> {
+    let limit = limits.memory;
+    if library.memory() + module.memory() > limit {
+        return Err(IrError::Limit { what: "memory", limit }.into());
+    }
+    let digests = ModuleDigests::compute(&module, limits)?;
+    let first = library.link(&module, &digests, limits)?;
+    Ok(Loaded { module, digests, first })
 }
 
 impl<R: BufRead> Modules for Input<'_, R> {
     fn next_module(&mut self, library: &mut Library) -> Result<Option<Loaded>, LoadError> {
         let loaded = match &mut self.format {
             Format::Containers(containers) => match containers.read_next()? {
-                Some(container) => {
-                    let module = container.module;
-                    let limit = self.limits.memory;
-                    if library.memory() + module.memory() > limit {
-                        return Err(IrError::Limit { what: "memory", limit }.into());
-                    }
-                    let digests = ModuleDigests::compute(&module, &self.limits)?;
-                    let first = library.link(&module, &digests, &self.limits)?;
-                    Some(Loaded { module, digests, first })
+                Some(container) => Some(link(container.module, library, &self.limits)?),
+                None => None,
+            },
+            Format::RocqExport(manifest, input) => match input.take() {
+                Some(input) => {
+                    let module = llvtp4rocq::import(manifest, &self.limits, input)
+                        .map_err(LoadError::ImportRocq)?;
+                    Some(link(module, library, &self.limits)?)
                 }
                 None => None,
             },
@@ -175,7 +196,7 @@ impl<R: BufRead> Modules for Input<'_, R> {
 
     fn memory(&self) -> u64 {
         match &self.format {
-            Format::Containers(_) => 0,
+            Format::Containers(_) | Format::RocqExport(..) => 0,
             Format::Export(importer) => importer.memory(),
         }
     }

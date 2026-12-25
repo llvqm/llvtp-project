@@ -1,0 +1,9 @@
+package "plugin" (
+  directory = "src"
+  requires = "rocq-runtime.vernac"
+  archive(byte) = "llvtp_rocq_export.cma"
+  archive(native) = "llvtp_rocq_export.cmxa"
+  plugin(byte) = "llvtp_rocq_export.cma"
+  plugin(native) = "llvtp_rocq_export.cmxs"
+)
+directory = "."

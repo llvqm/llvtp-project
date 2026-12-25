@@ -3,6 +3,7 @@ use std::fmt;
 use llvtp_ir::{Digest, Meta};
 
 use crate::audit::PermittedAxiom;
+use crate::rocq;
 use crate::syntax::{self, Table};
 
 /// A manifest that could not be read.
@@ -96,11 +97,26 @@ pub struct Manifest {
 }
 
 const LEAN4: &str = include_str!("../theories/lean4.toml");
+const ROCQ_DRAFT: &str = include_str!("../theories/rocq-draft.toml");
 
 impl Manifest {
     /// The built-in Lean 4 profile.
     pub fn lean4() -> Self {
         Self::parse(LEAN4).expect("the built-in manifest is covered by tests")
+    }
+
+    /// The built-in draft of a profile for Rocq, see [`crate::rocq`].
+    pub fn rocq_draft() -> Self {
+        Self::parse(ROCQ_DRAFT).expect("the built-in manifest is covered by tests")
+    }
+
+    /// The built-in profile of this name.
+    pub fn builtin(theory: &str) -> Option<Self> {
+        match theory {
+            "lean4" => Some(Self::lean4()),
+            rocq::THEORY => Some(Self::rocq_draft()),
+            _ => None,
+        }
     }
 
     pub fn parse(text: &str) -> Result<Self, ManifestError> {

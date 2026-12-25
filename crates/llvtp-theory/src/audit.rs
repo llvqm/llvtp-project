@@ -5,6 +5,7 @@ use llvtp_ir::{Decl, Digest, Expr, Library, LinkedId, Module, ModuleDigests};
 
 use crate::inductive;
 use crate::manifest::{Manifest, Role};
+use crate::rocq;
 
 /// An axiom that a check may rest on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +77,15 @@ pub enum Violation {
     InductiveData {
         name: String,
     },
+    /// A declaration does not have the form that the theory requires.
+    Malformed {
+        name: String,
+    },
+    /// An inductive type that the checker's library does not have. Only the draft
+    /// for Rocq has this restriction.
+    UnknownInductive {
+        name: String,
+    },
     /// A built-in constant is not what checkers assume it to be.
     Primitive {
         name: String,
@@ -113,6 +123,12 @@ impl fmt::Display for Violation {
             Self::Unsafe { name } => write!(f, "`{name}` is unsafe or partial"),
             Self::InductiveData { name } => {
                 write!(f, "what is stored about the type `{name}` does not fit its declaration")
+            }
+            Self::Malformed { name } => {
+                write!(f, "`{name}` does not have the form that the theory requires")
+            }
+            Self::UnknownInductive { name } => {
+                write!(f, "the inductive type `{name}` is not supported yet")
             }
             Self::Primitive { name, found } => {
                 write!(f, "`{name}` is built into checkers but is not the standard one ({found})")
@@ -241,8 +257,10 @@ impl<'a> Auditor<'a> {
                 self.violation(Violation::ForeignTerm { kind });
             }
         }
+        // What Lean stores about inductive types, others do not.
+        let is_rocq = manifest.theory == rocq::THEORY;
         let has_types = module.decls().iter().any(|decl| matches!(decl, Decl::Inductive(_)));
-        let terms = has_types.then(|| inductive::Terms::new(module));
+        let terms = (has_types && !is_rocq).then(|| inductive::Terms::new(module));
         for (number, decl) in (1..).zip(module.decls()) {
             let name = || module.display_name(decl.name());
             if !manifest.declarations.iter().any(|known| known == decl.kind()) {
@@ -255,6 +273,18 @@ impl<'a> Auditor<'a> {
                 && !inductive::data_fits(module, terms, number, block)
             {
                 self.violation(Violation::InductiveData { name: name() });
+            }
+        }
+
+        if is_rocq {
+            for name in rocq::malformed(module) {
+                self.violation(Violation::Malformed { name: module.display_name(name) });
+            }
+            for decl in module.decls().iter().filter(|decl| matches!(decl, Decl::Inductive(_))) {
+                let name = module.display_name(decl.name());
+                if !manifest.pins(Role::Primitive, number).any(|pin| pin.name == name) {
+                    self.violation(Violation::UnknownInductive { name });
+                }
             }
         }
 

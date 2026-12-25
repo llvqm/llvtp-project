@@ -1,0 +1,198 @@
+//! The extension nodes of the draft profile for Rocq.
+//!
+//! This is the one place that knows how they are laid out. What does not have
+//! exactly this form is refused, by the audit as well as by all that read them.
+
+use std::collections::HashSet;
+
+use llvtp_ir::{
+    Decl, Expr, ExprId, ExtChild, ExtDecl, ExtNode, Head, IrError, Level, LevelId, Module,
+    ModuleBuilder, NameId,
+};
+
+/// The name of the theory. It is a draft: neither the layout of its nodes nor its
+/// revision numbers are fixed, and nothing that was made with it stays valid.
+pub const THEORY: &str = "rocq-draft";
+
+const TERM_MATCH: u32 = 1;
+const DECL_CONSTANT: u32 = 1;
+
+/// Pattern matching without recursion, Rocq's `Case`.
+///
+/// The names that it binds are not stored. Rocq's kernel does not use them, and as
+/// part of the node they would count as part of its meaning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Match {
+    /// The inductive type, applied to its parameters but not to its indices.
+    pub ty: ExprId,
+    /// The type of the result. It binds the indices and then the value that is
+    /// matched, so that it can depend on both.
+    pub result: ExtChild,
+    pub value: ExprId,
+    /// One for each constructor, in order. Each binds the constructor's arguments
+    /// without the parameters.
+    pub branches: Vec<ExtChild>,
+}
+
+impl Match {
+    pub fn read(node: &ExtNode) -> Option<Self> {
+        let [ty, result, value, branches @ ..] = &*node.children else { return None };
+        let fits = node.tag == TERM_MATCH
+            && node.payload.is_empty()
+            && ty.binders == 0
+            && result.binders > 0
+            && value.binders == 0;
+        fits.then(|| Self {
+            ty: ty.expr,
+            result: *result,
+            value: value.expr,
+            branches: branches.to_vec(),
+        })
+    }
+
+    pub fn node(self) -> ExtNode {
+        let closed = |expr| ExtChild { binders: 0, expr };
+        let mut children = vec![closed(self.ty), self.result, closed(self.value)];
+        children.extend(self.branches);
+        ExtNode { tag: TERM_MATCH, children: children.into(), payload: Box::default() }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum Relation {
+    Less = 0,
+    LessOrEqual = 1,
+}
+
+/// A relation between two universes that a declaration relies on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Constraint {
+    pub left: LevelId,
+    pub relation: Relation,
+    pub right: LevelId,
+}
+
+/// A definition or a proof.
+///
+/// Its universe parameters are the universes that it introduces. Rocq's are global,
+/// so every use of the constant has exactly these as arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Constant {
+    pub head: Head,
+    pub value: ExprId,
+    /// Whether the value is hidden from conversion, as after `Qed`.
+    pub is_opaque: bool,
+    /// They are part of the declaration, so that its digest covers them.
+    pub constraints: Vec<Constraint>,
+}
+
+impl Constant {
+    pub fn read(module: &Module, decl: &ExtDecl) -> Option<Self> {
+        let ([value, sides @ ..], [is_opaque, relations @ ..]) = (&*decl.exprs, &*decl.payload)
+        else {
+            return None;
+        };
+        if decl.tag != DECL_CONSTANT || *is_opaque > 1 || sides.len() != 2 * relations.len() {
+            return None;
+        }
+        let level = |side: ExprId| {
+            let Expr::Sort(level) = module.expr(side) else { return None };
+            match module.levels()[level.index()] {
+                Level::Succ(level) => Some(level),
+                _ => None,
+            }
+        };
+        let constraints: Vec<Constraint> = (sides.as_chunks::<2>().0.iter().zip(relations))
+            .map(|([left, right], relation)| {
+                let relation = match relation {
+                    0 => Relation::Less,
+                    1 => Relation::LessOrEqual,
+                    _ => return None,
+                };
+                Some(Constraint { left: level(*left)?, relation, right: level(*right)? })
+            })
+            .collect::<Option<_>>()?;
+        let mut seen = HashSet::new();
+        let differ = constraints.iter().all(|constraint| seen.insert(*constraint));
+        differ.then(|| Self {
+            head: decl.head.clone(),
+            value: *value,
+            is_opaque: *is_opaque == 1,
+            constraints,
+        })
+    }
+
+    pub fn decl(self, builder: &mut ModuleBuilder) -> Result<Decl, IrError> {
+        let mut exprs = vec![self.value];
+        let mut payload = vec![u8::from(self.is_opaque)];
+        for Constraint { left, relation, right } in self.constraints {
+            // Universes are not terms, but the types of types are.
+            for level in [left, right] {
+                let level = builder.level(Level::Succ(level))?;
+                exprs.push(builder.expr(Expr::Sort(level))?);
+            }
+            payload.push(relation as u8);
+        }
+        Ok(Decl::Ext(Box::new(ExtDecl {
+            tag: DECL_CONSTANT,
+            head: self.head,
+            exprs: exprs.into(),
+            payload: payload.into(),
+        })))
+    }
+}
+
+/// The declarations that do not have the form of this profile, by name.
+pub(crate) fn malformed(module: &Module) -> Vec<NameId> {
+    // The last declaration that a term mentions, counted from 1, and whether all
+    // of its extension nodes can be read.
+    let mut facts: Vec<(usize, bool)> = Vec::with_capacity(module.exprs().len());
+    for &expr in module.exprs() {
+        let all = |parts: &[ExprId]| {
+            (parts.iter().map(|part| facts[part.index()]))
+                .fold((0, true), |left, right| (left.0.max(right.0), left.1 && right.1))
+        };
+        facts.push(match expr {
+            Expr::BVar(_) | Expr::Sort(_) | Expr::NatLit(_) | Expr::StrLit(_) => (0, true),
+            Expr::Const(name, _) => (module.declaring(name).map_or(0, |id| id.index() + 1), true),
+            Expr::App(left, right) => all(&[left, right]),
+            Expr::Lam { ty, body, .. } | Expr::Pi { ty, body, .. } => all(&[ty, body]),
+            Expr::Let { ty, value, body, .. } => all(&[ty, value, body]),
+            Expr::Proj { value, .. } => all(&[value]),
+            Expr::Ext(id) => {
+                let node = module.ext(id);
+                let parts: Vec<ExprId> = node.children.iter().map(|child| child.expr).collect();
+                let (last, fit) = all(&parts);
+                (last, fit && Match::read(node).is_some())
+            }
+        });
+    }
+    let fits = |number: usize, decl: &Decl| {
+        let roots = decl.roots();
+        let mut roots = roots.iter().map(|root| facts[root.index()]);
+        match decl {
+            // The IR allows an extension to mention itself, but this would be
+            // recursion, which these have no way to justify.
+            Decl::Ext(ext) => {
+                roots.all(|(last, fit)| last < number && fit)
+                    && Constant::read(module, ext).is_some()
+            }
+            // Rocq has no recursors in its kernel, and other values are not from it.
+            Decl::Inductive(block) => {
+                roots.all(|(_, fit)| fit)
+                    && block.recursors.is_empty()
+                    && (block.types.iter()).all(|ty| {
+                        ty.num_nested == 0 && !ty.is_rec && !ty.is_reflexive && ty.all.is_empty()
+                    })
+            }
+            // The manifest does not have the others.
+            _ => true,
+        }
+    };
+    (1..)
+        .zip(module.decls())
+        .filter(|&(number, decl)| !fits(number, decl))
+        .map(|(_, decl)| decl.name())
+        .collect()
+}

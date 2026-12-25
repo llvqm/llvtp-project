@@ -19,8 +19,8 @@ mod toolchain;
 
 pub use backend::{Backend, Capabilities, FinishedExport, Form, Job, LeanExport, Verdict};
 pub use backends::{
-    BACKENDS, BackendError, backends, capabilities, leanchecker::LeanChecker, nanoda::Nanoda,
-    native::Native,
+    BACKENDS, BackendError, backends, capabilities, checkers, leanchecker::LeanChecker,
+    nanoda::Nanoda, native::Native, rocq::Rocq,
 };
 pub use cert::{CertError, Certificate, CertifiedChecker};
 pub use check::{Backends, CheckOptions, CheckerResult, Outcome, Report, check};

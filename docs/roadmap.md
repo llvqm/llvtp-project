@@ -65,7 +65,9 @@ The ABIs, digests and certificates are those of 0.1.0.
 
 | Version | Goal |
 |---|---|
-| next | QDTS, with a logical framework as a second profile |
+| next | Rocq. A [first experiment](rocq-profile.md) covers transport along an equality |
+| then | Agda |
+| then | QDTS, with a logical framework as a profile |
 | 1.0 | Long-term compatibility |
 
 The [formal verification](verification.md) covers universe levels, substitution and big
@@ -84,8 +86,9 @@ numbers so far. The rest of the checker is a research project of its own.
   depending on that tool?
 - nanoda does not follow the rules of Lean 4.37.0. Only Lean's own kernel and LLVTP's
   checker, which was written after it, implement revision 3.
-- The IR follows Lean. Are extension nodes enough for Rocq's `fix`, `match` and
-  universe constraints, or does the core need them?
+- The IR follows Lean. Extension nodes were [enough](rocq-profile.md#what-came-out) for
+  Rocq's `match` and universe constraints, if not always natural. Are they for `fix`, for
+  inductive types in general and for universe polymorphism?
 - Universe parameters are compared by name in semantic digests. Renaming one
   changes the digest although it does not change the meaning.
 - Should certificates be signed, and by whom?

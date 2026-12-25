@@ -144,6 +144,13 @@ impl Environment {
         self.load(&mut input)
     }
 
+    /// Like [`load_containers`](Self::load_containers) for an export of Rocq's plugin.
+    pub fn load_rocq_export(&mut self, input: impl BufRead) -> Result<(), EnvError> {
+        let manifest = self.manifest.clone();
+        let mut input = Input::rocq_export(&manifest, &self.options, input);
+        self.load(&mut input)
+    }
+
     /// Reads a term written like a Lean 4 export that has no declarations.
     pub fn read_term(&self, input: impl BufRead) -> Result<ClosedTerm, ImportError> {
         llvtp4lean::read_term(&self.manifest, &self.options.limits, input)

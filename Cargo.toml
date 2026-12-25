@@ -13,6 +13,7 @@ publish = false
 llvtp-ir = { path = "crates/llvtp-ir" }
 llvtp-theory = { path = "crates/llvtp-theory" }
 llvtp4lean = { path = "crates/llvtp4lean" }
+llvtp4rocq = { path = "crates/llvtp4rocq" }
 llvtp-lean4-checker = { path = "crates/llvtp-lean4-checker" }
 llvtp-kernel = { path = "crates/llvtp-kernel" }
 serde = { version = "1", features = ["derive"] }
@@ -33,6 +34,7 @@ llvtp-adversary.opt-level = 2
 llvtp-ir.opt-level = 2
 llvtp-lean4-checker.opt-level = 2
 llvtp4lean.opt-level = 2
+llvtp4rocq.opt-level = 2
 
 [profile.release]
 debug = "line-tables-only"

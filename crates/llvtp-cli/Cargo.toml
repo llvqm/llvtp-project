@@ -14,6 +14,7 @@ workspace = true
 llvtp-ir.workspace = true
 llvtp-theory.workspace = true
 llvtp4lean.workspace = true
+llvtp4rocq.workspace = true
 llvtp-kernel.workspace = true
 
 [[bin]]

@@ -104,6 +104,7 @@ dependencies = [
  "llvtp-kernel",
  "llvtp-theory",
  "llvtp4lean",
+ "llvtp4rocq",
 ]
 
 [[package]]
@@ -121,6 +122,7 @@ dependencies = [
  "llvtp-lean4-checker",
  "llvtp-theory",
  "llvtp4lean",
+ "llvtp4rocq",
  "serde_json",
 ]
 
@@ -142,6 +144,16 @@ dependencies = [
 
 [[package]]
 name = "llvtp4lean"
+version = "0.1.2"
+dependencies = [
+ "llvtp-ir",
+ "llvtp-theory",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "llvtp4rocq"
 version = "0.1.2"
 dependencies = [
  "llvtp-ir",

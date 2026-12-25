@@ -363,3 +363,30 @@ fn proofs_are_checked() {
     let (out, _) = shell.expect(0, "check parts.llvtp --cross-check --max-memory 4M");
     assert!(out.starts_with("accepted\n"), "{out}");
 }
+
+#[test]
+fn drafts_of_other_theories_have_to_be_asked_for() {
+    let shell = Shell::new();
+    let transport = fixture("rocq/transport.ndjson");
+    let theory = "--theory rocq-draft";
+    shell.expect(0, &format!("import {theory} {transport} -o t.llvtp"));
+    let (info, _) = shell.expect(0, &format!("info {theory} t.llvtp"));
+    assert!(info.contains("theory rocq-draft revision 1\nproducer rocq 9.3.0 vo-90300\n"));
+    let (source, _) = shell.expect(0, &format!("export {theory} t.llvtp"));
+    assert!(source.contains("\nTheorem transport_refl@{u0 u1 | "), "{source}");
+    let (same, _) = shell.expect(0, &format!("diff {theory} t.llvtp {transport}"));
+    assert!(same.contains("0 changed"), "{same}");
+
+    // Rocq is only looked for where the user says.
+    let (_, error) = shell.expect(3, &format!("check {theory} t.llvtp"));
+    assert!(error.contains("has to be given"), "{error}");
+    shell.expect(2, &format!("check {theory} t.llvtp --backend llvtp"));
+    shell.expect(2, &format!("term type {transport} t.llvtp {theory}"));
+    shell.expect(2, "info --theory rocq t.llvtp");
+
+    // Lean's profile knows nothing about it.
+    let (refused, _) = shell.expect(1, "check t.llvtp --backend llvtp");
+    assert!(refused.starts_with("refused\n"), "{refused}");
+    shell.expect(3, &format!("import {transport} -o l.llvtp"));
+    shell.expect(1, &format!("check {theory} {}", fixture("../abi/1.0/core-4.37.0.llvtp")));
+}

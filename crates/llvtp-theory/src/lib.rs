@@ -9,6 +9,7 @@
 mod audit;
 mod inductive;
 mod manifest;
+pub mod rocq;
 mod syntax;
 
 pub use audit::{AuditOptions, AuditReport, Auditor, AxiomUse, PermittedAxiom, Violation};
