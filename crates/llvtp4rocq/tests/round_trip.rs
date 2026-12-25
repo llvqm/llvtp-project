@@ -1,10 +1,12 @@
 use llvtp_ir::{Expr, Library, Limits, Module, ModuleDigests, decode, encode_within};
 use llvtp_theory::Manifest;
 use llvtp_theory::rocq::{Constant, Match};
-use llvtp4rocq::{EmitError, Emitter, Source, import};
+use llvtp4rocq::{EmitError, EmitSource, Emitter, Source, import};
 
 /// What Rocq 9.3.0 made of `tests/fixtures/rocq/Transport.v`.
 const TRANSPORT: &str = include_str!("../../../tests/fixtures/rocq/transport.ndjson");
+
+const NATURAL: &str = include_str!("../../../tests/fixtures/rocq/natural.ndjson");
 
 fn read(text: &str) -> Module {
     import(&Manifest::rocq_draft(), &Limits::default(), text.as_bytes()).unwrap()
@@ -12,7 +14,7 @@ fn read(text: &str) -> Module {
 
 fn emit(module: &Module) -> Result<Source, EmitError> {
     let digests = ModuleDigests::compute(module, &Limits::default()).unwrap();
-    let mut emitter = Emitter::new();
+    let mut emitter = Box::new(Emitter::new());
     emitter.module(module, &digests)?;
     emitter.finish()
 }
@@ -68,12 +70,50 @@ Definition transport@{u0 u1 | Set < u0, Set < u1, Set < Corelib.Init.Logic.eq.u0
 }
 
 #[test]
+fn recursion_says_which_argument_gets_smaller() {
+    let source = emit(&read(NATURAL)).unwrap();
+    for expected in [
+        "\nUnset Elimination Schemes.\nInductive N : Set :=\n  | zero : (N)\n  | suc : (forall _ : (N), (N)).\n",
+        "  (fix f_0_ (n : (@Natural.N)) {struct n} : (forall m : (@Natural.N), (@Natural.N)) := \
+         (fun m : (@Natural.N) => (match n as e_0_ in @Natural.N return (@Natural.N) with \
+         | @Natural.zero => m | @Natural.suc a_0_ => (@Natural.suc (f_0_ a_0_ m)) end))).\n",
+    ] {
+        assert!(source.text.contains(expected), "{}", source.text);
+    }
+    // Up to the second argument, all have to be there.
+    let second = NATURAL.replace(r#""body":44},"struct":0"#, r#""body":44},"struct":1"#);
+    let source = emit(&read(&second)).unwrap();
+    let expected = "(fix f_0_ (n : (@Natural.N)) (m : (@Natural.N)) {struct m} : (@Natural.N) := ";
+    assert!(source.text.contains(expected), "{}", source.text);
+    for argument in ["2", "4294967295"] {
+        let new = format!(r#""body":44}},"struct":{argument}"#);
+        let text = NATURAL.replace(r#""body":44},"struct":0"#, &new);
+        let error = emit(&read(&text)).unwrap_err().to_string();
+        assert!(error.contains("has fewer arguments than it says"), "{error}");
+    }
+}
+
+/// A match without one of its branches is an error before Rocq sees it.
+#[test]
+fn all_branches_have_to_be_there() {
+    let branch = r#",{"binders":1,"body":41}"#;
+    assert_eq!(NATURAL.matches(branch).count(), 1);
+    let error = emit(&read(&NATURAL.replace(branch, ""))).unwrap_err().to_string();
+    assert!(error.contains("a match does not fit the type `Natural.N`"), "{error}");
+}
+
+#[test]
 fn containers_keep_everything() {
-    let module = read(TRANSPORT);
+    for text in [TRANSPORT, NATURAL] {
+        contained(&read(text));
+    }
+}
+
+fn contained(module: &Module) {
     let limits = Limits::default();
-    let bytes = encode_within(&module, &Library::new(), &limits).unwrap();
+    let bytes = encode_within(module, &Library::new(), &limits).unwrap();
     let decoded = decode(&bytes, &limits).unwrap().module;
-    assert_eq!(emit(&decoded), emit(&module));
+    assert_eq!(emit(&decoded), emit(module));
 }
 
 /// Digests tell apart what Rocq tells apart.

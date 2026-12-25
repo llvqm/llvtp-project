@@ -15,9 +15,10 @@ use llvtp_kernel::{
     Verdict,
 };
 use llvtp_theory::Manifest;
-use llvtp4rocq::{Emitter, Source};
+use llvtp4rocq::{EmitSource, Emitter, Source};
 
 const TRANSPORT: &str = include_str!("../../../tests/fixtures/rocq/transport.ndjson");
+const NATURAL: &str = include_str!("../../../tests/fixtures/rocq/natural.ndjson");
 const TIMEOUT: Duration = Duration::from_secs(120);
 
 fn root() -> PathBuf {
@@ -44,14 +45,18 @@ fn rocq() -> Option<&'static Rocq> {
 
 fn load(text: &str) -> Environment {
     let mut environment = Environment::new(Manifest::rocq_draft(), LoadOptions::default());
-    environment.load_rocq_export(text.as_bytes()).unwrap();
+    environment.load_prover_export(text.as_bytes()).unwrap();
     environment
 }
 
 /// Changes a text that is there exactly once.
 fn change(old: &str, new: &str) -> String {
-    assert_eq!(TRANSPORT.matches(old).count(), 1, "{old}");
-    TRANSPORT.replace(old, new)
+    change_in(TRANSPORT, old, new)
+}
+
+fn change_in(text: &str, old: &str, new: &str) -> String {
+    assert_eq!(text.matches(old).count(), 1, "{old}");
+    text.replace(old, new)
 }
 
 fn check(environment: &Environment, backend: &dyn Backend) -> Report {
@@ -82,10 +87,24 @@ fn export(name: &str, text: &str) -> Result<String, String> {
 /// The goal: what Rocq made is stored, and Rocq accepts it again with nothing else.
 #[test]
 fn transport_survives_the_round_trip() {
-    let Some(rocq) = rocq() else { return };
     let original = include_str!("../../../tests/fixtures/rocq/Transport.v");
-    let exported = export("Transport", original).unwrap();
-    assert_eq!(exported, TRANSPORT, "the fixture is not what Rocq makes of its source");
+    let Some(again) = survives("Transport", original, TRANSPORT) else { return };
+    // The names of variables come back as well, which the check does not require.
+    assert!(again == TRANSPORT, "{again}");
+}
+
+/// The same with a recursive type, a recursive function and a proof by induction.
+#[test]
+fn addition_survives_the_round_trip() {
+    let original = include_str!("../../../tests/fixtures/rocq/Natural.v");
+    survives("Natural", original, NATURAL);
+}
+
+/// Returns the export of the source that was made from what is stored.
+fn survives(name: &str, original: &str, fixture: &str) -> Option<String> {
+    let rocq = rocq()?;
+    let exported = export(name, original).unwrap();
+    assert!(exported == fixture, "the fixture is not what Rocq makes of its source: {exported}");
 
     // Only the container goes on.
     let mut stored = Vec::new();
@@ -97,12 +116,14 @@ fn transport_survives_the_round_trip() {
     assert!(report.certificate.is_some());
     assert!(report.audit.unwrap().axioms.is_empty());
 
-    // The names of variables come back as well, which the check does not require.
-    assert_eq!(export("Transport", &source(&environment).text).unwrap(), TRANSPORT);
+    let source = source(&environment).text;
+    let again = export(name, &source).unwrap();
+    assert_eq!(self::source(&load(&again)).text, source);
+    Some(again)
 }
 
 fn source(environment: &Environment) -> Source {
-    let mut emitter = Emitter::new();
+    let mut emitter = Box::new(Emitter::new());
     let mut bytes = Vec::new();
     environment.write_containers(&mut bytes).unwrap();
     let module = llvtp_ir::decode(&bytes, &Limits::default()).unwrap().module;
@@ -143,6 +164,17 @@ fn rocq_rejects_what_was_changed() {
             change(r#"{"ie":59,"app":{"fn":58,"arg":1}}"#, r#"{"ie":59,"app":{"fn":58,"arg":2}}"#),
             r#""x" has type "A" while it is expected to have type "F x""#,
         ),
+        (
+            "the argument of the recursive call does not get smaller",
+            change_in(NATURAL, r#""body":44},"struct":0"#, r#""body":44},"struct":1"#),
+            r#"Recursive call to f_0_ has principal argument equal to "m" instead of a subterm"#,
+        ),
+        // `add (suc n) m` is `add n m`. The function is right, but not the theorem.
+        (
+            "a branch is another one",
+            change_in(NATURAL, r#"{"binders":1,"body":41}"#, r#"{"binders":1,"body":40}"#),
+            r#"while it is expected to have type "Logic.eq (add (suc n0) zero) (suc n0)""#,
+        ),
     ] {
         let report = check(&load(&text), rocq);
         let said = report.diagnostics.join(" ");
@@ -159,7 +191,7 @@ fn rocq_rejects_what_was_changed() {
 fn only_what_was_stored_counts() {
     let Some(rocq) = rocq() else { return };
     let good = source(&load(TRANSPORT));
-    let verdict = |source: Source| rocq.check(&Job::for_rocq(source, &[], TIMEOUT), 1);
+    let verdict = |source: Source| rocq.check(&Job::for_source(source, &[], TIMEOUT), 1);
     let with = |text: String| Source { text, ..good.clone() };
     assert_eq!(verdict(good.clone()), Verdict::Accepted);
 
@@ -169,10 +201,10 @@ fn only_what_was_stored_counts() {
     fewer.declarations.pop();
     let opaque = good.text.replace("Theorem", "Definition").replace(".\nProof\n", " :=\n");
     for (source, expected) in [
-        (with(good.text.clone() + more), "something else of the source: `Transport.more`"),
+        (with(good.text.clone() + more), "read as something else: `Transport.more`"),
         (with(good.text.clone() + axiom), "rocqchk does not agree"),
-        (fewer, "something else of the source: `Transport.transport_refl`"),
-        (with(opaque), "something else of the source: `Transport.transport_refl`"),
+        (fewer, "read as something else: `Transport.transport_refl`"),
+        (with(opaque), "read as something else: `Transport.transport_refl`"),
         (with(good.text.clone() + "Definition :=.\n"), "Syntax error"),
         (with(good.text.clone() + "From Stdlib Require Import List.\n"), "Cannot find"),
     ] {
@@ -192,9 +224,29 @@ fn everything_else_is_refused() {
         return;
     }
     let cases = [
-        ("Fixpoint f (n : nat) : nat := match n with O => O | S m => f m end.", "recursive types"),
-        ("Definition f (A : Type) := fix g (e : A = A) : A = A := e.", "fixpoints"),
-        ("Definition f (A : Type) := fix g (e : A = A) {struct e} : A = A := e.", "fixpoints"),
+        ("Definition f (A : Type) (l : list A) : list A := l.", "recursive types other than"),
+        (
+            "Unset Elimination Schemes. Inductive t : Set := c : (nat -> t) -> t.",
+            "recursive types other than plain data",
+        ),
+        (
+            "Fixpoint f (n : nat) := match n with O => O | S m => g m end
+             with g (n : nat) := match n with O => O | S m => f m end.",
+            "mutual fixpoints",
+        ),
+        ("CoFixpoint f (A : Prop) : A := f A.", "ill-formed"),
+        // One `fix` in another, itself or in what the constants stand for.
+        (
+            "Fixpoint f (n : nat) := match n with O => O | S m =>
+               (fix g (k : nat) := match k with O => O | S k => g k end) (f m) end.",
+            "a fixpoint that uses another one",
+        ),
+        (
+            "Fixpoint f (n m : nat) := match n with O => m | S n => S (f n m) end.
+             Definition g (n : nat) := f n n.
+             Fixpoint h (n : nat) := match n with O => O | S n => g (h n) end.",
+            "a fixpoint that uses another one",
+        ),
         ("Axiom a : forall A : Type, A.", "T.a is an axiom"),
         ("Definition f (A : Type) (x : A) : A := let y := x in y.", "local definitions"),
         ("Definition f (A : Type) (x : A) : A := (x : A).", "casts"),
@@ -242,6 +294,40 @@ Definition needs_a_universe_above_set : Type := Prop.
 Monomorphic Definition named@{a b | a < b} (A : Type@{b}) : Type@{b} := Type@{a}.
 ";
     let environment = load(&export("Equality", text).unwrap());
+    let report = check(&environment, rocq);
+    assert_eq!(report.outcome, Outcome::Accepted, "{:?}", report.diagnostics);
+}
+
+/// Rocq's own data types are as good as others, and what it proves about them. The
+/// schemes for `SProp` that it makes are left out with a message.
+#[test]
+fn other_proofs_by_induction_also_work() {
+    let Some(rocq) = rocq() else { return };
+    let text = "
+Theorem add_0_r (n : nat) : n + 0 = n.
+Proof.
+  induction n as [| n h]. reflexivity.
+  exact (match h in _ = x return S (n + 0) = S x with eq_refl => eq_refl end).
+Qed.
+Definition not (b : bool) : bool := match b with true => false | false => true end.
+Theorem not_not (b : bool) : not (not b) = b.
+Proof. destruct b; reflexivity. Qed.
+Inductive tree : Set := leaf : bool -> tree | node : tree -> nat -> tree -> tree.
+Fixpoint mirror (t : tree) : tree :=
+  match t with leaf b => leaf b | node l n r => node (mirror r) n (mirror l) end.
+Theorem mirror_mirror (t : tree) : mirror (mirror t) = t.
+Proof.
+  induction t as [b | l hl n r hr]. reflexivity.
+  exact (match hl in _ = x return node (mirror (mirror l)) n (mirror (mirror r)) = node x n r with
+         | eq_refl => match hr in _ = y return
+             node (mirror (mirror l)) n (mirror (mirror r)) = node (mirror (mirror l)) n y with
+             | eq_refl => eq_refl end end).
+Qed.
+(* The variable has the name of the type. *)
+Fixpoint last (tree : tree) (n : nat) {struct tree} : bool :=
+  match tree with leaf b => b | node _ _ r => last r n end.
+";
+    let environment = load(&export("Trees", text).unwrap());
     let report = check(&environment, rocq);
     assert_eq!(report.outcome, Outcome::Accepted, "{:?}", report.diagnostics);
 }
@@ -302,6 +388,79 @@ fn the_audit_comes_first() {
         assert_eq!(report.outcome, Outcome::Refused, "{new}");
         let said = report.diagnostics.join("\n");
         assert!(said.contains(expected), "{expected}: {said}");
+    }
+    assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+}
+
+/// Rocq 9.3.0 has a mistake in how it checks one `fix` in another. So a module with
+/// these never gets there, even if it is not from LLVTP's exporter.
+#[test]
+fn a_fix_in_a_fix_is_refused() {
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    assert_eq!(check(&load(NATURAL), &Fake(&CALLS)).outcome, Outcome::Accepted);
+    assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+    // Another `fix` is there directly.
+    let direct = change_in(
+        NATURAL,
+        r#"[{"binders":0,"body":5},{"binders":1,"body":41}]"#,
+        r#"[{"binders":0,"body":27},{"binders":1,"body":41}]"#,
+    );
+    // Here it is in `N_ind`, which the proof uses. This one is even right.
+    let last = r#"{"in":26,"str":{"pre":1,"str":"add_zero"}}"#;
+    let fix = r#"{"ie":99,"fix":{"type":82,"body":{"binders":1,"body":98},"struct":0}}"#;
+    let indirect = change_in(NATURAL, last, &format!("{fix}\n{last}"));
+    let indirect = change_in(&indirect, r#""type":82,"value":98"#, r#""type":82,"value":99"#);
+    for (text, name) in [(direct, "Natural.add"), (indirect, "Natural.add_zero")] {
+        let report = check(&load(&text), &Fake(&CALLS));
+        assert_eq!(report.outcome, Outcome::Refused);
+        let expected = format!("`{name}` does not have the form that the theory requires");
+        assert!(report.diagnostics.contains(&expected), "{:?}", report.diagnostics);
+    }
+    assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+}
+
+/// Only plain data can be declared.
+#[test]
+fn other_types_are_refused() {
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let declare = |sort: &str, ctor: u32| {
+        let lines = [
+            r#"{"meta":{"format":{"name":"rocq-export","version":"0.1"},"rocq":{"version":"9.3.0","vo":90300}}}"#,
+            r#"{"il":1,"succ":0}"#,
+            sort,
+            r#"{"in":1,"str":{"pre":0,"str":"T"}}"#,
+            r#"{"in":2,"str":{"pre":1,"str":"D"}}"#,
+            r#"{"in":3,"str":{"pre":1,"str":"c"}}"#,
+            r#"{"ie":1,"const":{"name":2,"us":[]}}"#,
+            r#"{"ie":2,"pi":{"name":0,"type":1,"body":1}}"#,
+            r#"{"ie":3,"pi":{"name":0,"type":2,"body":1}}"#,
+            r#"{"ie":4,"pi":{"name":0,"type":0,"body":1}}"#,
+            r#"{"ie":5,"pi":{"name":0,"type":1,"body":0}}"#,
+            &format!(
+                r#"{{"inductive":{{"name":2,"universes":[],"type":0,"params":0,"indices":0,"constructors":[{{"name":3,"type":{ctor},"fields":1}}]}}}}"#
+            ),
+            r#"{"end":{"declarations":1}}"#,
+        ];
+        check(&load(&(lines.join("\n") + "\n")), &Fake(&CALLS))
+    };
+    let set = r#"{"ie":0,"sort":1}"#;
+    assert_eq!(declare(set, 2).outcome, Outcome::Accepted);
+    for (sort, ctor) in [
+        // `c : (D -> D) -> D`, from which everything follows.
+        (set, 3),
+        // `c : Set -> D`, which is in a larger universe.
+        (set, 4),
+        // `c : D -> Set` is not a constructor of `D`.
+        (set, 5),
+        // Another number of arguments than it says.
+        (set, 1),
+        // `D : Prop`, for which matches have other rules.
+        (r#"{"ie":0,"sort":0}"#, 2),
+    ] {
+        let report = declare(sort, ctor);
+        assert_eq!(report.outcome, Outcome::Refused, "{ctor}");
+        let said = report.diagnostics.join("\n");
+        assert!(said.contains("the inductive type `T.D` is not supported"), "{said}");
     }
     assert_eq!(CALLS.load(Ordering::Relaxed), 1);
 }

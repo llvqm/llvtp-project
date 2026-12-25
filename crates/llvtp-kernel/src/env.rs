@@ -144,10 +144,11 @@ impl Environment {
         self.load(&mut input)
     }
 
-    /// Like [`load_containers`](Self::load_containers) for an export of Rocq's plugin.
-    pub fn load_rocq_export(&mut self, input: impl BufRead) -> Result<(), EnvError> {
+    /// Like [`load_containers`](Self::load_containers) for an export of a prover that
+    /// reads source, depending on the theory.
+    pub fn load_prover_export(&mut self, input: impl BufRead) -> Result<(), EnvError> {
         let manifest = self.manifest.clone();
-        let mut input = Input::rocq_export(&manifest, &self.options, input);
+        let mut input = Input::prover_export(&manifest, &self.options, input);
         self.load(&mut input)
     }
 

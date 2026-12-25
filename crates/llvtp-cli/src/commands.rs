@@ -7,9 +7,9 @@ use std::time::Duration;
 use llvtp_ir::{ClosedTerm, Decl, Digest, IrError, Library, LinkedId, Meta, encode_within};
 use llvtp_kernel::{
     Backends, Certificate, CheckOptions, Choice, EnvError, Environment, Files, LoadError,
-    LoadOptions, Loaded, Modules, Outcome, Output, Report, TermError,
+    LoadOptions, Loaded, Modules, Outcome, Output, Report, TermError, source_emitter,
 };
-use llvtp_theory::{AuditOptions, Manifest, PermittedAxiom, rocq};
+use llvtp_theory::{AuditOptions, Manifest, PermittedAxiom};
 use llvtp4lean::{Emitter, emit_term};
 
 use crate::args::Args;
@@ -155,9 +155,7 @@ fn write_export<W: Write>(
     let limits = options.limits.clone();
     let mut library = Library::new();
     let mut files = Files::new(manifest, options, inputs);
-    if manifest.theory == rocq::THEORY {
-        // What Rocq reads is source.
-        let mut emitter = llvtp4rocq::Emitter::new();
+    if let Some(mut emitter) = source_emitter(&manifest.theory) {
         while let Some(Loaded { module, digests, .. }) = files.next_module(&mut library)? {
             emitter.module(&module, &digests).map_err(failed)?;
         }
@@ -295,7 +293,7 @@ fn read_term(environment: &Environment, path: &str) -> Result<ClosedTerm> {
 /// Answers a question about terms after checking the modules they use.
 fn term(mut args: Args) -> Result<bool> {
     let (manifest, load) = load_options(&mut args)?;
-    if manifest.theory == rocq::THEORY {
+    if source_emitter(&manifest.theory).is_some() {
         return Err(Error::Usage(format!("term does not support {}", manifest.theory)));
     }
     let checks = checks(&mut args, &manifest, "llvtp")?;

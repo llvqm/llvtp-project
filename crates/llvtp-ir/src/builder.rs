@@ -208,6 +208,11 @@ impl ModuleBuilder {
         self.expr(Expr::Ext(id))
     }
 
+    /// A term that was made before.
+    pub fn get(&self, id: ExprId) -> Expr {
+        self.tables.exprs[id.index()]
+    }
+
     pub fn expr(&mut self, expr: Expr) -> Result<ExprId, IrError> {
         let loose = self.loose_after(expr)?;
         if let Some(&id) = self.expr_ids.get(&expr) {

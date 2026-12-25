@@ -8,5 +8,6 @@ mod emit;
 mod import;
 mod ndjson;
 
-pub use emit::{EmitError, Emitter, Source};
-pub use import::{ImportError, import};
+pub use emit::Emitter;
+pub use import::import;
+pub use llvtp_source::{EmitError, EmitSource, ImportError, Source};

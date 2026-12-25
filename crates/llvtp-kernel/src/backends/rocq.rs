@@ -1,16 +1,14 @@
-use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use llvtp_ir::{Limits, ModuleDigests};
+use llvtp_source::Source;
 use llvtp_theory::Manifest;
 use llvtp4lean::TempDir;
-use llvtp4rocq::Source;
 
-use super::excerpt;
+use super::{compare, excerpt};
 use crate::backend::{Backend, Capabilities, Form, Job, Verdict};
 use crate::process::{self, Output};
 
@@ -135,28 +133,9 @@ impl Rocq {
             return Err(Verdict::Inconclusive(excerpt(&message)));
         }
         let file = File::open(runs.join(EXPORT)).map_err(failed)?;
-        compare(source, BufReader::new(file))
+        compare(&Manifest::rocq_draft(), source, BufReader::new(file))
             .map_err(|message| Verdict::Inconclusive(excerpt(&message)))
     }
-}
-
-/// Whether what Rocq made of the source is what the source was written for.
-fn compare(source: &Source, export: impl std::io::BufRead) -> Result<(), String> {
-    let (manifest, limits) = (Manifest::rocq_draft(), Limits::default());
-    let cannot = |error: &dyn std::fmt::Display| format!("cannot compare the result: {error}");
-    let module = llvtp4rocq::import(&manifest, &limits, export).map_err(|e| cannot(&e))?;
-    let digests = ModuleDigests::compute(&module, &limits).map_err(|error| cannot(&error))?;
-    let found: BTreeSet<_> = module
-        .decl_ids()
-        .map(|id| (module.display_name(module.decl(id).name()), digests.decl(id).semantic_closure))
-        .collect();
-    let expected: BTreeSet<_> = source.declarations.iter().cloned().collect();
-    if found == expected {
-        return Ok(());
-    }
-    let names: BTreeSet<_> = found.symmetric_difference(&expected).map(|(name, _)| name).collect();
-    let names: Vec<_> = names.iter().take(10).map(|name| format!("`{name}`")).collect();
-    Err(format!("Rocq made something else of the source: {}", names.join(", ")))
 }
 
 /// What an error of `rocq compile` means.
@@ -164,11 +143,13 @@ fn compare(source: &Source, export: impl std::io::BufRead) -> Result<(), String>
 /// It comes from the elaborator, which has checks of its own before the kernel sees
 /// anything. Only errors about types and universes speak against a proof.
 fn refusal(output: &Output) -> Verdict {
-    const WRONG: [&str; 4] = [
+    const WRONG: [&str; 5] = [
         "while it is expected to have type",
         "Universe constraints are not implied by the ones declared",
         "Illegal application",
         "Incorrect elimination of",
+        // It goes on with why, such as a call with an argument that is not smaller.
+        "Recursive definition of",
     ];
     let text = output.text();
     // Rocq breaks lines anywhere.
@@ -219,11 +200,11 @@ impl Backend for Rocq {
     }
 
     fn form(&self) -> Form {
-        Form::RocqSource
+        Form::Source
     }
 
     fn check(&self, job: &Job<'_>, _revision: u32) -> Verdict {
-        let source = match job.rocq_source() {
+        let source = match job.source() {
             Ok(source) => source,
             Err(error) => return Verdict::Inconclusive(error),
         };

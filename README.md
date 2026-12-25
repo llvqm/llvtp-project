@@ -77,7 +77,8 @@ and proves both `1 + 1 = 2` and `1 + 1 = 1`, and every checker accepts it. LLVTP
 - [Theory ABI](docs/theory-abi.md): revisions, pins, axioms, certificates, revocation
 - [Kernel ABI](docs/kernel-abi.md): the C interface
 - [Lean 4 profile](docs/lean4-profile.md): how Lean exports are read and checked
-- [Draft profile for Rocq](docs/rocq-profile.md): an experiment with proofs about equality
+- [Draft profile for Rocq](docs/rocq-profile.md) and [for Agda](docs/agda-profile.md):
+  experiments with proofs about equality and by induction
 - [LLVTP's own checker](docs/lean4-checker.md): how it follows Lean, and questions about terms
 - [Kernel audit](docs/lean4-audit.md): how the kernels of Lean 4.35.0 to 4.37.1 differ
 - [Formal verification](docs/verification.md): what is proved about the checker, and what is not

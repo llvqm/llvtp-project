@@ -4,11 +4,10 @@ use std::time::Duration;
 use llvtp_ir::{Digest, IrError, Library, Limits, Meta};
 use llvtp_lean4_checker::{Loader, Program};
 use llvtp_theory::{AuditOptions, AuditReport, Auditor, Manifest};
-use llvtp4rocq::Emitter as RocqEmitter;
 
 use crate::backend::{Backend, Form, Job, LeanExport, Verdict};
 use crate::cert::{Certificate, CertifiedChecker};
-use crate::source::{LoadError, Loaded, Modules};
+use crate::source::{LoadError, Loaded, Modules, source_emitter};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckOptions {
@@ -122,7 +121,10 @@ pub fn check<'b, E: From<LoadError>>(
         Err(unused())
     };
     let mut loader = if reads(Form::Program) { Ok(Loader::new(usize::MAX)) } else { Err(unused()) };
-    let mut rocq = if reads(Form::RocqSource) { Ok(RocqEmitter::new()) } else { Err(unused()) };
+    let mut source = match source_emitter(&manifest.theory) {
+        Some(emitter) if reads(Form::Source) => Ok(emitter),
+        _ => Err(unused()),
+    };
     let mut next = Some(first);
     while let Some(Loaded { module, digests, first }) = next {
         auditor.module(&module, &digests, &library, first);
@@ -135,14 +137,14 @@ pub fn check<'b, E: From<LoadError>>(
                 Ok(()) => Ok(loader),
                 Err(error) => Err(error.to_string()),
             });
-            rocq = rocq.and_then(|mut rocq| match rocq.module(&module, &digests) {
-                Ok(()) => Ok(rocq),
+            source = source.and_then(|mut source| match source.module(&module, &digests) {
+                Ok(()) => Ok(source),
                 Err(error) => Err(error.to_string()),
             });
         }
         let held = export.as_ref().map_or(0, LeanExport::memory)
             + loader.as_ref().map_or(0, Loader::memory)
-            + rocq.as_ref().map_or(0, RocqEmitter::memory);
+            + source.as_ref().map_or(0, |source| source.memory());
         if library.memory() + modules.memory() + held + module.memory() > limits.memory {
             let error = IrError::Limit { what: "memory", limit: limits.memory };
             return Err(LoadError::Ir(error).into());
@@ -180,7 +182,7 @@ pub fn check<'b, E: From<LoadError>>(
     let job = &Job {
         lean_export: export.and_then(|export| export.finish().map_err(|error| error.to_string())),
         program: loader.map(Program::from),
-        rocq_source: rocq.and_then(|rocq| rocq.finish().map_err(|error| error.to_string())),
+        source: source.and_then(|source| source.finish().map_err(|error| error.to_string())),
         constant_count: library.constant_count(),
         axioms: &axioms,
         timeout: options.timeout,

@@ -65,8 +65,7 @@ The ABIs, digests and certificates are those of 0.1.0.
 
 | Version | Goal |
 |---|---|
-| next | Rocq. A [first experiment](rocq-profile.md) covers transport along an equality |
-| then | Agda |
+| next | Rocq and Agda. Drafts for [Rocq](rocq-profile.md) and [Agda](agda-profile.md) cover equality, plain data and simple recursion |
 | then | QDTS, with a logical framework as a profile |
 | 1.0 | Long-term compatibility |
 
@@ -87,8 +86,11 @@ numbers so far. The rest of the checker is a research project of its own.
 - nanoda does not follow the rules of Lean 4.37.0. Only Lean's own kernel and LLVTP's
   checker, which was written after it, implement revision 3.
 - The IR follows Lean. Extension nodes were [enough](rocq-profile.md#what-came-out) for
-  Rocq's `match` and universe constraints, if not always natural. Are they for `fix`, for
-  inductive types in general and for universe polymorphism?
+  Rocq's `match`, `fix` and universe constraints and for [Agda's](agda-profile.md#what-came-out)
+  clauses and levels, if not always natural. Are they for inductive types with parameters and
+  for universe polymorphism?
+- Agda has no independent checker. Is there one that could be used for the part that is
+  covered?
 - Universe parameters are compared by name in semantic digests. Renaming one
   changes the digest although it does not change the meaning.
 - Should certificates be signed, and by whom?

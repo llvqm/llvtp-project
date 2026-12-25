@@ -27,8 +27,9 @@ A TERM is a file with a Lean export that has no declarations; the last term in
 it is the one that is meant. The modules it uses are checked first.
 
 Options of all commands:
-  --theory lean4|rocq-draft          What the files are from (default lean4);
-                                     see below for rocq-draft
+  --theory lean4|rocq-draft|agda-draft
+                                     What the files are from (default lean4);
+                                     see below for the drafts
   --max-memory SIZE                  Memory for tables, such as 512M or 2G
                                      (default 1G); checkers are not included
 
@@ -59,6 +60,10 @@ With `--theory rocq-draft`, an EXPORT to import is what scripts/rocq_export.sh
 writes, and `export` writes Rocq source. The only checker is rocq. It needs
 `--toolchain DIR`, the directory that Rocq 9.3.0 was installed into, and the
 exporter's directory in LLVTP_ROCQ_EXPORTER. `term` is not supported.
+
+The same holds for `--theory agda-draft` with scripts/agda_export.sh and Agda
+2.9.0, whose directory has bin/agda and the data files in share. The only
+checker is agda, and it needs no exporter.
 
 Exit status: 0 success, 1 not accepted or different, 2 usage error, 3 other error.
 ";

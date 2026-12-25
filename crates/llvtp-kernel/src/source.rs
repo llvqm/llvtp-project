@@ -4,8 +4,8 @@ use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use llvtp_ir::{Containers, IrError, Library, Limits, LinkedId, Module, ModuleDigests, ReadError};
-use llvtp_theory::Manifest;
-use llvtp_theory::rocq;
+use llvtp_source::EmitSource;
+use llvtp_theory::{Manifest, agda, rocq};
 use llvtp4lean::{ImportError, Imported, Importer};
 
 #[derive(Debug)]
@@ -14,7 +14,7 @@ pub enum LoadError {
     Io(io::Error),
     Ir(IrError),
     Import(ImportError),
-    ImportRocq(llvtp4rocq::ImportError),
+    ImportSource(llvtp_source::ImportError),
     /// There is no module at all.
     Nothing,
     /// The modules are too large for LLVTP's own checker.
@@ -41,7 +41,7 @@ impl fmt::Display for LoadError {
             Self::Io(error) => write!(f, "{error}"),
             Self::Ir(error) => write!(f, "{error}"),
             Self::Import(error) => write!(f, "{error}"),
-            Self::ImportRocq(error) => write!(f, "{error}"),
+            Self::ImportSource(error) => write!(f, "{error}"),
             Self::Nothing => write!(f, "there is no module"),
             Self::TooLarge(what) => write!(f, "{what}"),
             Self::InFile { path, error } => write!(f, "{}: {error}", path.display()),
@@ -108,8 +108,9 @@ impl Default for LoadOptions {
 enum Format<'a, R> {
     Containers(Containers<R>),
     Export(Box<Importer<'a, R>>),
-    /// Nothing is left once its only module was read.
-    RocqExport(&'a Manifest, Option<R>),
+    /// An export that is one module, from a prover that reads source. Nothing is left
+    /// once it was read.
+    Whole(&'a Manifest, Option<R>),
 }
 
 /// The modules in one input.
@@ -132,8 +133,9 @@ impl<'a, R: BufRead> Input<'a, R> {
         Self { limits, format: Format::Export(Box::new(importer)), empty: true }
     }
 
-    pub fn rocq_export(manifest: &'a Manifest, options: &LoadOptions, input: R) -> Self {
-        let format = Format::RocqExport(manifest, Some(input));
+    /// An export of a prover that reads source, depending on the theory.
+    pub fn prover_export(manifest: &'a Manifest, options: &LoadOptions, input: R) -> Self {
+        let format = Format::Whole(manifest, Some(input));
         Self { limits: options.limits.clone(), format, empty: true }
     }
 
@@ -147,9 +149,34 @@ impl<'a, R: BufRead> Input<'a, R> {
         let is_export = input.fill_buf()?.first() == Some(&b'{');
         Ok(match (is_export, manifest.theory.as_str()) {
             (false, _) => Self::containers(options, input),
-            (true, rocq::THEORY) => Self::rocq_export(manifest, options, input),
+            (true, rocq::THEORY | agda::THEORY) => Self::prover_export(manifest, options, input),
             (true, _) => Self::lean_export(manifest, options, input),
         })
+    }
+}
+
+/// What writes source for the prover of a theory, if it reads source.
+pub fn source_emitter(theory: &str) -> Option<Box<dyn EmitSource>> {
+    match theory {
+        rocq::THEORY => Some(Box::new(llvtp4rocq::Emitter::new())),
+        agda::THEORY => Some(Box::new(llvtp4agda::Emitter::new())),
+        _ => None,
+    }
+}
+
+/// Reads an export of a prover that reads source.
+pub(crate) fn import_whole(
+    manifest: &Manifest,
+    limits: &Limits,
+    input: impl BufRead,
+) -> Result<Module, llvtp_source::ImportError> {
+    match manifest.theory.as_str() {
+        rocq::THEORY => llvtp4rocq::import(manifest, limits, input),
+        agda::THEORY => llvtp4agda::import(manifest, limits, input),
+        theory => {
+            let message = format!("exports of {theory} cannot be read as one module");
+            Err(llvtp_source::ImportError { line: 0, message })
+        }
     }
 }
 
@@ -170,10 +197,10 @@ impl<R: BufRead> Modules for Input<'_, R> {
                 Some(container) => Some(link(container.module, library, &self.limits)?),
                 None => None,
             },
-            Format::RocqExport(manifest, input) => match input.take() {
+            Format::Whole(manifest, input) => match input.take() {
                 Some(input) => {
-                    let module = llvtp4rocq::import(manifest, &self.limits, input)
-                        .map_err(LoadError::ImportRocq)?;
+                    let module = import_whole(manifest, &self.limits, input)
+                        .map_err(LoadError::ImportSource)?;
                     Some(link(module, library, &self.limits)?)
                 }
                 None => None,
@@ -196,7 +223,7 @@ impl<R: BufRead> Modules for Input<'_, R> {
 
     fn memory(&self) -> u64 {
         match &self.format {
-            Format::Containers(_) | Format::RocqExport(..) => 0,
+            Format::Containers(_) | Format::Whole(..) => 0,
             Format::Export(importer) => importer.memory(),
         }
     }

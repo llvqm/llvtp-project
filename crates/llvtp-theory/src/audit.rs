@@ -5,7 +5,7 @@ use llvtp_ir::{Decl, Digest, Expr, Library, LinkedId, Module, ModuleDigests};
 
 use crate::inductive;
 use crate::manifest::{Manifest, Role};
-use crate::rocq;
+use crate::{agda, rocq};
 
 /// An axiom that a check may rest on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,8 +81,8 @@ pub enum Violation {
     Malformed {
         name: String,
     },
-    /// An inductive type that the checker's library does not have. Only the draft
-    /// for Rocq has this restriction.
+    /// An inductive type that is neither plain data nor in the checker's library. Only
+    /// the drafts for Rocq and Agda have this restriction.
     UnknownInductive {
         name: String,
     },
@@ -258,9 +258,13 @@ impl<'a> Auditor<'a> {
             }
         }
         // What Lean stores about inductive types, others do not.
-        let is_rocq = manifest.theory == rocq::THEORY;
+        let findings = match manifest.theory.as_str() {
+            rocq::THEORY => Some(rocq::inspect(module)),
+            agda::THEORY => Some(agda::inspect(module)),
+            _ => None,
+        };
         let has_types = module.decls().iter().any(|decl| matches!(decl, Decl::Inductive(_)));
-        let terms = (has_types && !is_rocq).then(|| inductive::Terms::new(module));
+        let terms = (has_types && findings.is_none()).then(|| inductive::Terms::new(module));
         for (number, decl) in (1..).zip(module.decls()) {
             let name = || module.display_name(decl.name());
             if !manifest.declarations.iter().any(|known| known == decl.kind()) {
@@ -276,11 +280,13 @@ impl<'a> Auditor<'a> {
             }
         }
 
-        if is_rocq {
-            for name in rocq::malformed(module) {
+        if let Some(findings) = findings {
+            for name in findings.malformed {
                 self.violation(Violation::Malformed { name: module.display_name(name) });
             }
-            for decl in module.decls().iter().filter(|decl| matches!(decl, Decl::Inductive(_))) {
+            let types = (module.decls().iter().zip(findings.data))
+                .filter(|(decl, is_plain)| matches!(decl, Decl::Inductive(_)) && !is_plain);
+            for (decl, _) in types {
                 let name = module.display_name(decl.name());
                 if !manifest.pins(Role::Primitive, number).any(|pin| pin.name == name) {
                     self.violation(Violation::UnknownInductive { name });

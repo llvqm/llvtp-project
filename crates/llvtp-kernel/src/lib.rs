@@ -19,13 +19,13 @@ mod toolchain;
 
 pub use backend::{Backend, Capabilities, FinishedExport, Form, Job, LeanExport, Verdict};
 pub use backends::{
-    BACKENDS, BackendError, backends, capabilities, checkers, leanchecker::LeanChecker,
+    BACKENDS, BackendError, agda::Agda, backends, capabilities, checkers, leanchecker::LeanChecker,
     nanoda::Nanoda, native::Native, rocq::Rocq,
 };
 pub use cert::{CertError, Certificate, CertifiedChecker};
 pub use check::{Backends, CheckOptions, CheckerResult, Outcome, Report, check};
 pub use env::{EnvError, Environment};
 pub use output::Output;
-pub use source::{Files, Input, LoadError, LoadOptions, Loaded, Modules};
+pub use source::{Files, Input, LoadError, LoadOptions, Loaded, Modules, source_emitter};
 pub use terms::TermError;
 pub use toolchain::{Choice, Toolchain, ToolchainError};

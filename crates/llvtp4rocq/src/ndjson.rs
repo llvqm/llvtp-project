@@ -30,6 +30,7 @@ pub struct Line {
     pub pi: Option<Binder>,
     #[serde(rename = "match")]
     pub matching: Option<Match>,
+    pub fix: Option<Fix>,
 
     pub meta: Option<Meta>,
     pub def: Option<Def>,
@@ -85,6 +86,17 @@ pub struct Match {
     pub result: Scope,
     pub value: u32,
     pub branches: Vec<Scope>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fix {
+    #[serde(rename = "type")]
+    pub ty: u32,
+    pub body: Scope,
+    /// The number of the argument that gets smaller, from 0.
+    #[serde(rename = "struct")]
+    pub argument: u32,
 }
 
 #[derive(Debug, Deserialize)]

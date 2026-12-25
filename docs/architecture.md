@@ -34,8 +34,9 @@ checker per theory, acceptance is directly a statement about that theory.
 A framework can still be added as one more profile, and is planned for QDTS.
 
 Terms and declarations that only one theory has, such as Rocq's `fix` and
-`match`, go into extension nodes. A [draft for Rocq](rocq-profile.md) uses them for `match`
-and for definitions with universe constraints.
+`match`, go into extension nodes. A [draft for Rocq](rocq-profile.md) uses them for both and
+for definitions with universe constraints, and a [draft for Agda](agda-profile.md) for
+definitions by clauses and for levels.
 
 ## Crates
 
@@ -44,7 +45,9 @@ and for definitions with universe constraints.
 | `llvtp-ir` | IR, canonical form, digests, container, linking |
 | `llvtp-theory` | manifests, audit of axioms and built-in constants |
 | `llvtp4lean` | Lean 4 export reader and writer |
+| `llvtp-source` | what writers of source and readers of exports have in common |
 | `llvtp4rocq` | reader of Rocq exports and writer of Rocq source, a draft |
+| `llvtp4agda` | the same for Agda, a draft |
 | `llvtp-lean4-checker` | type checker for the Lean 4 profile |
 | `llvtp-kernel` | checkers, combination of their answers, certificates, questions about terms |
 | `llvtp-capi` | C interface; the only crate with `unsafe` code |
@@ -52,7 +55,8 @@ and for definitions with universe constraints.
 | `llvtp-adversary` | makes [wrong proofs](wrong-proofs.md) and compares checkers; only for tests |
 
 [rocq](../rocq) has the plugin with which Rocq exports proofs. It is not needed to build
-LLVTP. [verification](../verification) has [proofs in Lean](verification.md) about parts of the
+LLVTP. [agda](../agda) has the program in Agda that does this there, which is part of
+`llvtp4agda`. [verification](../verification) has [proofs in Lean](verification.md) about parts of the
 type checker. They are not needed to build or use LLVTP.
 
 ## Checking

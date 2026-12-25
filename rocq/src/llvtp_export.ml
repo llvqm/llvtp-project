@@ -58,6 +58,7 @@ type state = {
   ids : (string * string, int) Hashtbl.t;  (* by kind of identifier and content *)
   counts : (string, int) Hashtbl.t;
   universes : (string list, Univ.Level.t list) Hashtbl.t;  (* of what was written *)
+  recursive : (string list, unit) Hashtbl.t;  (* constants with a `fix`, also indirectly *)
   mutable pending : global list;  (* what is being written, to notice cycles *)
   mutable declarations : int;
 }
@@ -154,6 +155,15 @@ let rec levels state found term =
     Constr.fold (levels state) (of_global found (inductive_parts mind)) term
   | _ -> Constr.fold (levels state) found term
 
+(* Whether a term has a `fix` or uses a constant that does. *)
+let rec is_recursive state found term =
+  found
+  || (match kind term with
+      | Fix _ -> true
+      | Const (c, _) -> Hashtbl.mem state.recursive (constant_parts c)
+      | _ -> false)
+  || Constr.fold (is_recursive state) false term
+
 let own_levels state parts terms =
   let found = List.rev (List.fold_left (levels state) [] terms) in
   let owner level = fst (last (level_parts level)) in
@@ -210,7 +220,17 @@ let rec term state t =
          value branches)
   | Cast _ -> refuse "casts are not supported"
   | LetIn _ -> refuse "local definitions are not supported"
-  | Fix _ -> refuse "fixpoints are not supported"
+  | Fix (([| argument |], 0), ([| binder |], [| ty |], [| body |])) ->
+    relevant binder.Context.binder_relevance;
+    (* Rocq 9.3.0 can accept wrong ones of these, see docs/rocq-profile.md. *)
+    if List.exists (is_recursive state false) [ ty; body ] then
+      refuse "a fixpoint that uses another one is not supported";
+    let ty = term state ty in
+    let body = term state body in
+    node
+      (Printf.sprintf {|"fix":{"type":%d,"body":{"binders":1,"body":%d},"struct":%d}|} ty body
+         argument)
+  | Fix _ -> refuse "mutual fixpoints are not supported"
   | CoFix _ -> refuse "cofixpoints are not supported"
   | Proj _ -> refuse "primitive projections are not supported"
   | Int _ | Float _ | String _ | Array _ -> refuse "primitive values are not supported"
@@ -308,6 +328,7 @@ and constant state parts body =
   require_all state body.const_type;
   require_all state value;
   let own, found = own_levels state parts [ body.const_type; value ] in
+  let original = value in
   let ty = term state body.const_type in
   let value = term state value in
   let constraints = constraints state found in
@@ -317,6 +338,8 @@ and constant state parts body =
     (Printf.sprintf
        {|{"def":{"name":%d,"universes":%s,"constraints":[%s],"type":%d,"value":%d,"opaque":%b}}|}
        name (ints universes) (String.concat "," constraints) ty value is_opaque);
+  if List.exists (is_recursive state false) [ body.const_type; original ] then
+    Hashtbl.add state.recursive parts ();
   Hashtbl.add state.universes parts own
 
 (* How the universes and Set are related, whether or not the declaration needs all of
@@ -366,11 +389,19 @@ and block state parts mind body =
     || (match kind term with Ind ((other, _), _) -> MutInd.CanOrd.equal mind other | _ -> false)
     || Constr.fold mentions false term
   in
+  (* Plain data, for which there is nothing to believe about how it may be used. *)
+  let is_plain types =
+    body.mind_nparams = 0 && packet.mind_nrealargs = 0
+    && (match kind packet.mind_user_arity with Sort Sorts.Set -> true | _ -> false)
+    && List.for_all isInd types
+  in
   Array.iteri
     (fun index (context, _) ->
       let fields = CList.firstn packet.mind_consnrealdecls.(index) context in
       let types = List.map Context.Rel.Declaration.get_type fields in
-      refuse_if (List.exists (mentions false) types) "recursive types")
+      refuse_if
+        (List.exists (mentions false) types && not (is_plain types))
+        "recursive types other than plain data")
     packet.mind_nf_lc;
   (* The kernel has variables for template universes. Their names are those of the
      default instance, which is what a use has that does not determine another. *)
@@ -415,6 +446,23 @@ and block state parts mind body =
        name (ints universes) ty body.mind_nparams packet.mind_nrealargs
        (String.concat "," constructors))
 
+(* Rocq makes these for each inductive type. No proof here can use them, because SProp
+   is not supported, but they would make every file with such a type an error. *)
+let is_scheme_for_sprop constant =
+  let of_type (_, schemes) =
+    CString.Map.exists
+      (fun kind scheme ->
+        String.starts_with ~prefix:"sind" kind
+        && Environ.QGlobRef.equal (Global.env ()) scheme (GlobRef.ConstRef constant))
+      schemes
+  in
+  let rec has_sprop found term =
+    found || (match kind term with Sort Sorts.SProp -> true | _ -> false)
+    || Constr.fold has_sprop false term
+  in
+  List.exists of_type (GlobRef.Map_env.bindings (DeclareScheme.all_schemes ()))
+  && has_sprop false (Global.lookup_constant constant).const_type
+
 let export library file ~opaque_access =
   let path = Libnames.dirpath_of_string library in
   if not (Library.library_is_loaded path) then refuse "the library %s is not loaded" library;
@@ -422,7 +470,8 @@ let export library file ~opaque_access =
   if Environ.rewrite_rules_allowed env then refuse "rewrite rules are not supported";
   let state =
     { env; opaque_access; out = Buffer.create 65536; ids = Hashtbl.create 1000; counts = Hashtbl.create 3;
-      universes = Hashtbl.create 100; pending = []; declarations = 0 }
+      universes = Hashtbl.create 100; recursive = Hashtbl.create 100; pending = [];
+      declarations = 0 }
   in
   (* Number 0 is the empty name and the universe of Prop. *)
   List.iter (fun (kind, first) -> Hashtbl.add state.counts kind first)
@@ -440,7 +489,12 @@ let export library file ~opaque_access =
   List.iter
     (fun (label, field) ->
       match field with
-      | SFBconst _ -> require state (Constant (Constant.make2 modpath label))
+      | SFBconst _ ->
+        let constant = Constant.make2 modpath label in
+        if is_scheme_for_sprop constant then
+          Feedback.msg_notice
+            Pp.(str (Constant.to_string constant ^ " is left out, because it is about SProp"))
+        else require state (Constant constant)
       | SFBmind _ -> require state (Inductive (MutInd.make2 modpath label))
       | SFBrules _ -> refuse "rewrite rules are not supported"
       | SFBmodule _ | SFBmodtype _ -> refuse "modules in a file are not supported")

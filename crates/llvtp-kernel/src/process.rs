@@ -1,6 +1,7 @@
 //! Running checkers as child processes.
 
 use std::fmt;
+use std::fs::File;
 use std::io::{self, Read};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -43,17 +44,26 @@ impl fmt::Display for RunError {
 /// The child gets no input. Writing to a pipe whose reader has exited raises
 /// SIGPIPE, which would end a host program that is not written in Rust.
 pub(crate) fn run(command: &mut Command, timeout: Duration) -> Result<Output, RunError> {
+    run_with(command.stdout(Stdio::piped()), timeout)
+}
+
+/// Like [`run`], but standard output goes to a file, where nothing of it is lost.
+pub(crate) fn run_into(
+    command: &mut Command,
+    file: File,
+    timeout: Duration,
+) -> Result<Output, RunError> {
+    run_with(command.stdout(file), timeout)
+}
+
+fn run_with(command: &mut Command, timeout: Duration) -> Result<Output, RunError> {
     let start = Instant::now();
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(RunError::Start)?;
-    let stdout = child.stdout.take().expect("stdout is piped");
+    let mut child =
+        command.stdin(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(RunError::Start)?;
+    let stdout = child.stdout.take();
     let stderr = child.stderr.take().expect("stderr is piped");
     std::thread::scope(|scope| {
-        let stdout = scope.spawn(|| read_head(stdout));
+        let stdout = scope.spawn(|| stdout.map(read_head).unwrap_or_default());
         let stderr = scope.spawn(|| read_head(stderr));
         let mut pause = Duration::from_millis(1);
         let status = loop {

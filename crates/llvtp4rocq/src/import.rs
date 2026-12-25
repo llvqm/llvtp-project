@@ -1,35 +1,17 @@
-use std::fmt;
-use std::io::{self, BufRead, Read};
+use std::io::BufRead;
 
 use llvtp_ir::{
     BinderInfo, Constructor, Decl, Expr, ExprId, ExtChild, Head, InductiveBlock, InductiveType,
     IrError, Level, LevelId, Limits, Meta, Module, ModuleBuilder, Name, NameId,
 };
+use llvtp_source::{ImportError, Lines, get, push};
 use llvtp_theory::Manifest;
-use llvtp_theory::rocq::{Constant, Constraint, Match, Relation};
+use llvtp_theory::rocq::{Constant, Constraint, Fix, Match, Relation};
 
 use crate::ndjson::{self, Line, Scope};
 
 /// The only format that exists.
 const FORMAT: (&str, &str) = ("rocq-export", "0.1");
-
-/// Longest line. Lines have one node or declaration each.
-const MAX_LINE: u64 = 1 << 20;
-
-/// Why an export could not be read, and where.
-#[derive(Debug)]
-pub struct ImportError {
-    pub line: u64,
-    pub message: String,
-}
-
-impl fmt::Display for ImportError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "line {}: {}", self.line, self.message)
-    }
-}
-
-impl std::error::Error for ImportError {}
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -53,8 +35,7 @@ pub fn import(
         declarations: 0,
         ended: false,
     };
-    let mut line = 0;
-    reader.read(input, limits, &mut line).map_err(|message| ImportError { line, message })?;
+    llvtp_source::read(&mut reader, limits, input)?;
     let meta = reader.meta.expect("checked at the end");
     Ok(reader.builder.finish(meta))
 }
@@ -71,37 +52,19 @@ struct Reader<'a> {
     ended: bool,
 }
 
-fn next_line(input: &mut impl BufRead, buffer: &mut Vec<u8>) -> io::Result<bool> {
-    buffer.clear();
-    Ok(input.take(MAX_LINE + 1).read_until(b'\n', buffer)? > 0)
-}
+impl Lines for Reader<'_> {
+    type Line = Line;
 
-fn get<T: Copy>(table: &[T], id: u32, what: &str) -> Result<T> {
-    table.get(id as usize).copied().ok_or_else(|| format!("{what} {id} is not defined yet"))
-}
+    /// Lines have one node or declaration each.
+    const MAX_LINE: u64 = 1 << 20;
 
-impl Reader<'_> {
-    fn read(&mut self, mut input: impl BufRead, limits: &Limits, line: &mut u64) -> Result<()> {
-        let mut buffer = Vec::new();
-        loop {
-            *line += 1;
-            if !next_line(&mut input, &mut buffer).map_err(|error| error.to_string())? {
-                break;
-            }
-            if buffer.pop() != Some(b'\n') {
-                return Err("the line is too long or has no end".into());
-            }
-            if self.ended {
-                return Err("there is something after the end".into());
-            }
-            let record = serde_json::from_slice(&buffer).map_err(|error| error.to_string())?;
-            self.line(record)?;
-            let ids = self.names.len() + self.levels.len() + self.terms.len();
-            if self.builder.memory() + 4 * ids as u64 > limits.memory {
-                return Err(text(IrError::Limit { what: "memory", limit: limits.memory }));
-            }
-        }
-        if self.ended { Ok(()) } else { Err("the export is not complete".into()) }
+    fn ended(&self) -> bool {
+        self.ended
+    }
+
+    fn memory(&self) -> u64 {
+        let ids = self.names.len() + self.levels.len() + self.terms.len();
+        self.builder.memory() + 4 * ids as u64
     }
 
     fn line(&mut self, line: Line) -> Result<()> {
@@ -121,6 +84,7 @@ impl Reader<'_> {
             lam,
             pi,
             matching,
+            fix,
             meta,
             def,
             inductive,
@@ -137,6 +101,7 @@ impl Reader<'_> {
             lam.is_some(),
             pi.is_some(),
             matching.is_some(),
+            fix.is_some(),
         ];
         let others = [meta.is_some(), def.is_some(), inductive.is_some(), end.is_some()];
         let count = |present: &[bool]| present.iter().filter(|&&present| present).count();
@@ -193,6 +158,12 @@ impl Reader<'_> {
                         .collect::<Result<_>>()?,
                 };
                 self.builder.ext(matching.node()).map_err(text)?
+            } else if let Some(ndjson::Fix { ty, body, argument }) = fix {
+                if body.binders != 1 {
+                    return Err("a fixpoint has to have one variable for itself".into());
+                }
+                let fix = Fix { ty: self.term(ty)?, body: self.term(body.body)?, argument };
+                self.builder.ext(fix.node()).map_err(text)?
             } else {
                 let is_lam = lam.is_some();
                 let node = lam.or(pi).expect("counted above");
@@ -221,7 +192,9 @@ impl Reader<'_> {
         }
         Ok(())
     }
+}
 
+impl Reader<'_> {
     fn name(&self, id: u32) -> Result<NameId> {
         get(&self.names, id, "name")
     }
@@ -298,15 +271,15 @@ impl Reader<'_> {
             })
             .collect::<Result<Vec<_>>>()?;
         let ty = InductiveType {
-            head,
             num_params: inductive.params,
             num_indices: inductive.indices,
             num_nested: 0,
-            is_rec: false,
+            is_rec: ctors.iter().any(|ctor| self.takes(ctor.head.ty, head.name)),
             is_reflexive: false,
             is_unsafe: false,
             all: Box::default(),
             ctors: ctors.iter().map(|ctor| ctor.head.name).collect(),
+            head,
         };
         Ok(Decl::Inductive(Box::new(InductiveBlock {
             types: Box::new([ty]),
@@ -315,18 +288,22 @@ impl Reader<'_> {
         })))
     }
 
+    /// Whether a constructor of this type takes values of the type with this name. For
+    /// arguments of other forms the audit refuses the type.
+    fn takes(&self, ty: ExprId, name: NameId) -> bool {
+        let mut rest = ty;
+        while let Expr::Pi { ty, body, .. } = self.builder.get(rest) {
+            if matches!(self.builder.get(ty), Expr::Const(other, _) if other == name) {
+                return true;
+            }
+            rest = body;
+        }
+        false
+    }
+
     fn declare(&mut self, decl: Decl) -> Result<()> {
         self.builder.add_decl(decl).map_err(text)?;
         self.declarations += 1;
         Ok(())
     }
-}
-
-/// Identifiers are given in order, so that each means only one thing.
-fn push<T>(table: &mut Vec<T>, id: u32, entry: T) -> Result<()> {
-    if id as usize != table.len() {
-        return Err(format!("expected identifier {}, found {id}", table.len()));
-    }
-    table.push(entry);
-    Ok(())
 }
