@@ -133,3 +133,32 @@ fn a_foreign_container_does_not_change_the_environment() {
     env.write_containers(&mut bytes).unwrap();
     assert_eq!(bytes, rocq[..]);
 }
+
+#[test]
+fn an_unknown_revision_is_refused_when_the_theory_was_chosen() {
+    use llvtp_ir::{IrError, Library, ModuleBuilder, encode_within};
+    use llvtp_kernel::{EnvError, LoadError};
+    for theory in ["lean4", "rocq", "agda"] {
+        let manifest = Manifest::builtin(theory).unwrap();
+        let release = &manifest.releases[0];
+        let limits = Limits::default();
+        let meta = llvtp_ir::Meta {
+            theory: theory.into(),
+            theory_revision: 99,
+            producer_name: release.producer.clone(),
+            producer_version: release.version.clone(),
+            producer_commit: release.commit.clone(),
+            source_format: String::new(),
+            source_version: String::new(),
+        };
+        let module = ModuleBuilder::new(limits.clone()).finish(meta);
+        let bytes = encode_within(&module, &Library::new(), &limits).unwrap();
+        let mut env = Environment::new(manifest, LoadOptions::default());
+        let error = env.load_containers_for_theory(bytes.as_slice()).unwrap_err();
+        assert!(
+            matches!(error, EnvError::Load(LoadError::Ir(IrError::UnsupportedVersion { .. }))),
+            "{error}"
+        );
+        env.load_containers(bytes.as_slice()).unwrap();
+    }
+}
