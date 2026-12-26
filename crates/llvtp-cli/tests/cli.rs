@@ -458,6 +458,33 @@ fn proofs_are_checked() {
 }
 
 #[test]
+fn diff_checks_both_inputs_when_a_theory_is_selected() {
+    let shell = Shell::new();
+    let write = |path: &str, theory: &str, theory_revision| {
+        let meta = Meta { theory: theory.into(), theory_revision, ..Meta::default() };
+        let module = ModuleBuilder::new(Limits::default()).finish(meta);
+        std::fs::write(shell.path(path), encode(&module)).unwrap();
+    };
+    for theory in ["rocq", "agda"] {
+        let reference = fixture(&format!("{theory}/transport.ndjson"));
+        let stable = fixture(&format!("../abi/1.1/{theory}-transport.llvtp"));
+        shell.expect(0, &format!("diff --theory {theory} {reference} {stable}"));
+        write("current.llp", theory, 1);
+        write("old.llp", &format!("{theory}-draft"), 1);
+        // Even identical declarations cannot establish the theory of a file.
+        shell.expect(0, "diff old.llp current.llp");
+        for pair in ["old.llp current.llp", "current.llp old.llp"] {
+            let (out, err) = shell.expect(3, &format!("diff --theory {theory} {pair}"));
+            assert!(out.is_empty() && err.contains("old.llp") && err.contains("-draft"), "{err}");
+        }
+        write("unknown.llp", theory, 99);
+        let (_, err) = shell.expect(3, &format!("diff current.llp unknown.llp --theory {theory}"));
+        assert!(err.contains("unsupported theory revision: 99"), "{err}");
+        shell.expect(3, &format!("diff --theory lean4 {stable} {stable}"));
+    }
+}
+
+#[test]
 fn other_theories_have_to_be_asked_for() {
     let shell = Shell::new();
     let transport = fixture("rocq/transport.ndjson");

@@ -23,6 +23,8 @@ A FILE holds modules or a prover export. Use `.llvtp` or `.llp` for containers.
 The format is detected from the contents. Several files are read as one
 library, in the order given, so what a module imports must come before it.
 `info` and `diff` also work if imports are missing.
+With an explicit `--theory`, `diff` requires both inputs to use the selected
+theory and a supported revision. Omit it for structural container comparisons.
 
 A TERM is a file with a Lean export that has no declarations; the last term in
 it is the one that is meant. The modules it uses are checked first.
