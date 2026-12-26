@@ -1079,6 +1079,31 @@ fn rollback_gives_memory_back() {
 #[test]
 fn text_from_files_is_safe_to_show() {
     assert_eq!(printable("Nat.«é ∀»\tx"), "Nat.«é ∀»\tx");
+    assert_eq!(printable("e\u{301} \u{2800}x"), "e\u{301} \\u{2800}x");
+    assert_eq!(printable("❤\u{fe0f}"), r"❤\u{fe0f}");
+    for c in [
+        '\u{ad}',
+        '\u{34f}',
+        '\u{115f}',
+        '\u{1160}',
+        '\u{17b4}',
+        '\u{180e}',
+        '\u{200b}',
+        '\u{2800}',
+        '\u{3164}',
+        '\u{fe00}',
+        '\u{fe0f}',
+        '\u{ffa0}',
+        '\u{fff0}',
+        '\u{1bca0}',
+        '\u{1d17a}',
+        '\u{e0100}',
+        '\u{e01ef}',
+    ] {
+        let expected = format!("a{}b", c.escape_unicode());
+        assert_eq!(printable(&format!("a{c}b")), expected);
+        assert_eq!(printable(&expected), expected);
+    }
     assert_eq!(printable("a\u{1b}[2A\r\n\u{202e}b\u{85}"), r"a\u{1b}[2A\u{d}\u{a}\u{202e}b\u{85}");
     let lines = printable_lines("one\naccepted\r\n  two\n\nthree\n");
     assert_eq!(lines, "one\n  accepted\\u{d}\n  two\n\n  three");

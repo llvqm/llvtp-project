@@ -132,15 +132,26 @@ fn quotients_need_equality() {
         let expected = wrong("Quot", "needs the usual definition of Eq");
         let (modules, _) = import(&export(false), usize::MAX).unwrap();
         assert_eq!(check(&modules, revision), expected);
+        // Leave Eq.refl (75) intact and give Eq a second constructor named
+        // refl (77). Check Quot first, before checking Eq's own recursor.
+        let original = eq.unwrap();
+        let (_, ctors) = original.split_once(r#""ctors":["#).unwrap();
+        let (refl, _) = ctors.split_once(r#"],"recs":"#).unwrap();
+        let second =
+            refl.replace(r#""cidx":0"#, r#""cidx":1"#).replace(r#""name":75"#, r#""name":77"#);
+        let two = original
+            .replace(refl, &format!("{refl},{second}"))
+            .replace(r#""ctors":[75]"#, r#""ctors":[75,77]"#);
+        assert_eq!(swapped(&export(true).replace(original, &two)), expected);
+
         // It is still compared if it comes later. This one has the type of its constructor.
-        let other = eq.unwrap();
-        let types = other.find("\"types\":").unwrap();
+        let types = original.find("\"types\":").unwrap();
         let ty = |text: &str| {
             let start = text.find("\"type\":").unwrap();
             text[start..].split(['}', ',']).next().unwrap().to_owned()
         };
-        let changed = other[types..].replace(&ty(&other[types..]), &ty(other));
-        let other = export(true).replace(other, &format!("{}{changed}", &other[..types]));
+        let changed = original[types..].replace(&ty(&original[types..]), &ty(original));
+        let other = export(true).replace(original, &format!("{}{changed}", &original[..types]));
         assert_ne!(other, export(true));
         assert_eq!(swapped(&other), expected);
     }

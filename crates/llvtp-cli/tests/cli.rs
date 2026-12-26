@@ -191,6 +191,23 @@ fn files_do_not_choose_what_is_shown() {
     }
 }
 
+#[test]
+fn an_invisible_part_of_an_axiom_name_is_shown() {
+    let shell = Shell::new();
+    let core = std::fs::read_to_string(fixture("core-4.37.0.ndjson")).unwrap();
+    let text = core.lines().next().unwrap().to_owned()
+        + r#"
+{"ie":0,"sort":0}
+{"in":1,"str":{"pre":0,"str":"prop\u00adext"}}
+{"axiom":{"isUnsafe":false,"levelParams":[],"name":1,"type":0}}
+"#;
+    std::fs::write(shell.path("names.ndjson"), text).unwrap();
+    let (out, _) = shell.expect(0, "check names.ndjson --backend llvtp");
+    assert!(out.contains(r"axiom prop\u{ad}ext "), "{out}");
+    assert!(out.contains("not permitted, but unused"), "{out}");
+    assert!(!out.contains('\u{ad}'));
+}
+
 /// Everything but the comparison with other checkers works without Lean.
 #[test]
 fn proofs_are_checked_without_lean() {
