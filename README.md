@@ -34,6 +34,10 @@ Build with Rust 1.100 or later.
 cargo build --locked --release
 ```
 
+Use `.llvtp` or its short form `.llp` for container files in any theory.
+For example, `funext.llvtp` can be renamed to `funext.llp` without changing
+its [module digest or certificate](docs/proof-abi.md#libraries).
+
 ### Lean 4
 
 Lean is the default. An

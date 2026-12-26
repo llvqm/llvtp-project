@@ -19,7 +19,8 @@ Usage: llvtp COMMAND
   info FILE... [--decl NAME]...      Describe modules or some declarations
   diff OLD NEW                       Compare the declarations of two files
 
-A FILE holds modules or a prover export. Several files are read as one
+A FILE holds modules or a prover export. Use `.llvtp` or `.llp` for containers.
+The format is detected from the contents. Several files are read as one
 library, in the order given, so what a module imports must come before it.
 `info` and `diff` also work if imports are missing.
 
