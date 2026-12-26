@@ -1017,6 +1017,56 @@ fn imports_respect_the_size_of_containers() {
     }
 }
 
+#[test]
+fn split_exports_respect_the_list_limit_on_imported_constants() {
+    // Lean 4.37.0 exports the same Nat block as the core fixture, then these
+    // three records for `def testNat : Nat := Nat.succ Nat.zero`.
+    let core = source("core-4.37.0");
+    let (nat, _) = core.split_once(r#"{"in":12,"#).unwrap();
+    let text = nat.to_owned()
+        + r#"{"in":12,"str":{"pre":0,"str":"testNat"}}
+{"app":{"arg":6,"fn":11},"ie":36}
+{"def":{"all":[12],"hints":{"regular":1},"levelParams":[],"name":12,"safety":"safe","type":1,"value":36}}
+"#;
+    let environment = |list_len| {
+        let limits = Limits { list_len, ..Limits::default() };
+        Environment::new(Manifest::lean4(), LoadOptions { module_terms: 1, limits })
+    };
+    // A failure in the second module must also take back the first.
+    let mut small = environment(2);
+    let prior = core.lines().next().unwrap().to_owned()
+        + r#"
+{"in":1,"str":{"pre":0,"str":"Before"}}
+{"ie":0,"sort":0}
+{"axiom":{"isUnsafe":false,"levelParams":[],"name":1,"type":0}}
+"#;
+    small.load_lean_export(prior.as_bytes()).unwrap();
+    let before = (small.library().digest(0), written(&small));
+    let error = small.load_lean_export(text.as_bytes()).unwrap_err();
+    let EnvError::Load(LoadError::Import(error)) = error else { panic!("{error}") };
+    assert!(
+        matches!(
+            error.kind,
+            llvtp4lean::ImportErrorKind::Ir(IrError::Limit { what: "list length", limit: 2 })
+        ),
+        "{error}"
+    );
+    assert_eq!((small.library().digest(0), written(&small)), before);
+    small.load_lean_export(nat.as_bytes()).unwrap();
+
+    let mut exact = environment(3);
+    exact.load_lean_export(text.as_bytes()).unwrap();
+    let parts = modules(&exact);
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[1].module.imports()[0].constants.len(), 3);
+    let mut reloaded = environment(3);
+    reloaded.load_containers(&written(&exact)[..]).unwrap();
+    assert_eq!(written(&exact), written(&reloaded));
+    for env in [&exact, &reloaded] {
+        assert_eq!(run(env, &[&Native], &CheckOptions::default()).outcome, Outcome::Accepted);
+    }
+}
+
 /// A module says what its imports have to be. Put on top of something else, it
 /// does not link, so an audited base cannot be exchanged for a forged one.
 #[test]

@@ -762,6 +762,35 @@ fn imports_must_name_the_right_declaration() {
 }
 
 #[test]
+fn the_list_limit_applies_to_the_names_actually_imported() {
+    let base = everything("x");
+    let mut library = Library::new();
+    let first = link(&mut library, &base).unwrap();
+    let key = *library.key(first.offset(base.name_index().find("Unit").unwrap()));
+    let exact = Limits { list_len: 2, ..Limits::default() };
+    let mut b = ModuleBuilder::new(exact.clone());
+    for path in ["Unit", "Unit.star", "Unit.rec"] {
+        let name = name(&mut b, path);
+        b.import(name, &key).unwrap();
+    }
+    let unit = constant(&mut b, "Unit");
+    let star = constant(&mut b, "Unit.star");
+    let ty = pi(&mut b, "x", unit, star);
+    axiom(&mut b, "useTwo", ty).unwrap();
+    let module = b.finish(meta());
+    assert_eq!(module.imports()[0].constants.len(), 2);
+    let small = Limits { list_len: 1, ..exact.clone() };
+    let error = IrError::Limit { what: "list length", limit: 1 };
+    let digests = digests(&module);
+    assert_eq!(library.link(&module, &digests, &small).unwrap_err(), error);
+    library.link(&module, &digests, &exact).unwrap();
+    assert_eq!(encode_within(&module, &library, &small).unwrap_err(), error);
+    let bytes = encode_within(&module, &library, &exact).unwrap();
+    assert_eq!(decode(&bytes, &small).unwrap_err(), error);
+    assert_eq!(decode(&bytes, &exact).unwrap().module, module);
+}
+
+#[test]
 fn imports_are_stored_in_canonical_form() {
     let base = base(false);
     let module = user(&base);

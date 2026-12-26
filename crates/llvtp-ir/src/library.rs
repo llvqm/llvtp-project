@@ -174,6 +174,7 @@ impl Library {
 
         let mut imports = Vec::with_capacity(module.imports().len());
         for import in module.imports() {
+            import.check_length(limits)?;
             let found = self.find(&import.key.name);
             for &constant in &import.constants {
                 let wrong = || IrError::ImportMismatch { constant: module.short_name(constant) };
