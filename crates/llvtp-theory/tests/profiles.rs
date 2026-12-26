@@ -239,11 +239,24 @@ fn a_nested_fix_has_to_be_well_formed() {
 fn parameters_are_uniform_and_fields_cannot_be_indices() {
     use llvtp_ir::BinderInfo::{Default, Implicit};
     for manifest in [Manifest::rocq(), Manifest::agda()] {
-        for change in ["valid", "hidden", "arity", "swap", "field", "result", "recursive", "mode"] {
+        for change in [
+            "valid",
+            "hidden",
+            "arity",
+            "swap",
+            "field",
+            "result",
+            "recursive",
+            "mode",
+            "elsewhere",
+            "kind",
+        ] {
             let mut m = Maker::new(&manifest);
             let set = m.set();
             let b = m.arrow(set, set);
-            let arity = if change == "arity" { b } else { m.arrow(set, b) };
+            // A parameter in Set -> Set instead of Set.
+            let domain = if change == "kind" { b } else { set };
+            let arity = if change == "arity" { b } else { m.arrow(domain, b) };
             let mut block = m.numbers();
             let mut mode = if manifest.theory == "agda" { Implicit } else { Default };
             if change == "mode" {
@@ -269,12 +282,17 @@ fn parameters_are_uniform_and_fields_cannot_be_indices() {
                 "field" => applied(2, 0),
                 _ => applied(2, 1),
             };
-            let result = if change == "result" { applied(2, 3) } else { applied(3, 2) };
+            let result = match change {
+                "result" => applied(2, 3),
+                // A value of the first parameter instead of the declared type.
+                "elsewhere" => m.var(3),
+                _ => applied(3, 2),
+            };
             let tail = m.arrow(field, result);
             let a = m.var(1);
             let mut body = m.arrow(a, tail);
-            for _ in 0..2 {
-                let pi = Expr::Pi { name: NameId::ANONYMOUS, info: mode, ty: set, body };
+            for ty in [set, domain] {
+                let pi = Expr::Pi { name: NameId::ANONYMOUS, info: mode, ty, body };
                 body = m.builder.expr(pi).unwrap();
             }
             ctor.head.ty = body;

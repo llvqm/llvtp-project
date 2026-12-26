@@ -10,6 +10,10 @@ impl Args {
         Self { words }
     }
 
+    pub fn has(&self, name: &str) -> bool {
+        self.words.iter().any(|word| word == name)
+    }
+
     /// Removes a flag and says whether it was there.
     pub fn flag(&mut self, name: &str) -> bool {
         let before = self.words.len();

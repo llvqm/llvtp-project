@@ -53,8 +53,12 @@ depends on the [theory profile](theory-abi.md#revisions).
 - That the theory is consistent.
 - Anything about how `leanchecker` and `nanoda` behave on input designed to attack
   them as programs. They run without a sandbox, with the caller's permissions.
-  LLVTP's own checker runs inside the calling process and has no `unsafe` code. If LLVTP is
-  killed, programs that it started go on until they are done.
+  LLVTP's own checker runs inside the calling process and has no `unsafe` code.
+
+On Unix, LLVTP starts each external checker and version probe in its own
+process group. At the time limit it kills the group and stops waiting for
+output. A descendant that changes groups can survive. If LLVTP itself is
+killed, programs it started may keep running.
 
 ## Rocq and Agda
 

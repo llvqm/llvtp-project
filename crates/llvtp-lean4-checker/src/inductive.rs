@@ -414,6 +414,7 @@ impl<'c, 'a> Work<'c, 'a> {
             let mut ty = self.checker.normal(block_type.ty)?;
             let (mut params, mut indices) = (0, 0);
             while let Node::Pi(domain, body) = self.checker.store.node(ty) {
+                self.checker.store.step()?;
                 let variable = if params == count {
                     indices += 1;
                     self.checker.argument(domain)
@@ -531,6 +532,7 @@ impl<'c, 'a> Work<'c, 'a> {
                 self.checker.check(ctor_type, &self.block.level_params)?;
                 let (mut ty, mut position) = (ctor_type, 0);
                 while let Node::Pi(domain, body) = self.checker.store.node(ty) {
+                    self.checker.store.step()?;
                     let variable = if let Some(&param) = self.params.get(position) {
                         let expected = self.checker.type_of(param)?;
                         if !self.checker.equal(domain, expected)? {
@@ -612,6 +614,7 @@ impl<'c, 'a> Work<'c, 'a> {
         let (mut ty, mut data) = (ctor, Vec::new());
         let mut position = 0;
         while let Node::Pi(domain, body) = self.checker.store.node(ty) {
+            self.checker.store.step()?;
             let variable = self.checker.argument(domain);
             if position >= self.params.len() {
                 let level = self.checker.sort_of(domain)?;
@@ -638,6 +641,7 @@ impl<'c, 'a> Work<'c, 'a> {
         let (mut ty, mut position) = (ctor, 0);
         let (mut fields, mut recursive) = (Vec::new(), Vec::new());
         while let Node::Pi(domain, body) = self.checker.store.node(ty) {
+            self.checker.store.step()?;
             let variable = match self.params.get(position) {
                 Some(&param) => param,
                 None => {
@@ -661,8 +665,13 @@ impl<'c, 'a> Work<'c, 'a> {
     fn recursive(&mut self, field: Term) -> Result<Option<Recursive>> {
         let ty = self.checker.type_of(field)?;
         let mut ty = self.checker.normal(ty)?;
+        // As in is_positive, a field that never mentions the block needs no binders opened.
+        if !self.mentions.any(self.checker, ty)? {
+            return Ok(None);
+        }
         let mut variables = Vec::new();
         while let Node::Pi(domain, body) = self.checker.store.node(ty) {
+            self.checker.store.step()?;
             let variable = self.checker.argument(domain);
             variables.push(variable);
             ty = self.checker.store.open(body, &[variable])?;
@@ -706,6 +715,7 @@ impl<'c, 'a> Work<'c, 'a> {
             let mut ty = self.checker.normal(block_type.ty)?;
             let (mut position, mut indices) = (0, Vec::new());
             while let Node::Pi(domain, body) = self.checker.store.node(ty) {
+                self.checker.store.step()?;
                 let variable = match self.params.get(position) {
                     Some(&param) => param,
                     None => {
@@ -886,6 +896,62 @@ mod tests {
         let mut work = Work::new(&mut checker, &block, &mut mentions);
         assert_eq!(*work.is_rec().unwrap_err(), late);
         assert_eq!(*work.is_reflexive().unwrap_err(), late);
+    }
+
+    #[test]
+    fn shared_inductive_types_still_check_the_clock() {
+        let env = Loader::new(0).finish();
+        let control = Control {
+            deadline: Some(Instant::now() - Duration::from_secs(1)),
+            end: AtomicU32::new(1),
+        };
+        let mut checker = checker(&env, &control, 1 << 20);
+        let prop = checker.store.sort(Level::ZERO);
+        let mut ty = prop;
+        for _ in 0..128 {
+            ty = checker.store.term(Node::Pi(prop, ty));
+        }
+        let types = (0..64)
+            .map(|_| BlockType {
+                name: checker.store.fresh_name(),
+                ty,
+                ctors: Vec::new(),
+                recursor: Name::ANONYMOUS,
+            })
+            .collect();
+        let block = Block { level_params: Arc::new([]), params: 0, types };
+        let mut mentions = Mentions::default();
+        let mut work = Work::new(&mut checker, &block, &mut mentions);
+        assert_eq!(*work.check_types().unwrap_err(), Stop::Limit("out of time".into()));
+    }
+
+    #[test]
+    fn shared_function_fields_observe_the_term_limit() {
+        let env = Loader::new(0).finish();
+        let control = Control { deadline: None, end: AtomicU32::new(1) };
+        let mut checker = checker(&env, &control, 2048);
+        let prop = checker.store.sort(Level::ZERO);
+        let name = checker.store.fresh_name();
+        let ty = BlockType { name, ty: prop, ctors: Vec::new(), recursor: Name::ANONYMOUS };
+        let block = Block { level_params: Arc::new([]), params: 0, types: vec![ty] };
+        let mut mentions = Mentions::new(vec![name]);
+        let mut work = Work::new(&mut checker, &block, &mut mentions);
+        work.check_types().unwrap();
+        work.declare_types(true, true);
+        let (mut plain, mut recursive) = (prop, work.heads[0]);
+        for _ in 0..128 {
+            plain = work.checker.store.term(Node::Pi(prop, plain));
+            recursive = work.checker.store.term(Node::Pi(prop, recursive));
+        }
+        let field = work.checker.argument(plain);
+        let before = work.checker.free.len();
+        assert!(work.recursive(field).unwrap().is_none());
+        assert_eq!(work.checker.free.len(), before);
+        let result = (0..64).try_for_each(|_| {
+            let field = work.checker.argument(recursive);
+            work.recursive(field).map(|value| assert!(value.is_some()))
+        });
+        assert_eq!(*result.unwrap_err(), Stop::Limit("too many terms".into()));
     }
 
     #[test]

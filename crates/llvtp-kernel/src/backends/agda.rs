@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use llvtp_source::Source;
 use llvtp_theory::Manifest;
 use llvtp4agda::{EXPORTER, PREFIX};
 use llvtp4lean::TempDir;
@@ -83,7 +82,9 @@ impl Agda {
         command
     }
 
-    fn examine(&self, source: &Source, timeout: Duration) -> Result<(), Verdict> {
+    fn examine(&self, job: &Job<'_>) -> Result<(), Verdict> {
+        let source = job.source().map_err(Verdict::Inconclusive)?;
+        let timeout = job.timeout();
         let start = Instant::now();
         let failed = |error: std::io::Error| Verdict::Inconclusive(error.to_string());
         let dir = TempDir::new().map_err(failed)?;
@@ -130,7 +131,7 @@ impl Agda {
             let message = format!("cannot compare the result: {others}{}", output.stderr);
             return Err(Verdict::Inconclusive(excerpt(&message)));
         }
-        compare(&Manifest::agda(), source, export.as_bytes())
+        compare(&Manifest::agda(), source, job.limits(), export.as_bytes())
             .map_err(|message| Verdict::Inconclusive(excerpt(&message)))
     }
 }
@@ -179,11 +180,7 @@ impl Backend for Agda {
     }
 
     fn check(&self, job: &Job<'_>, _revision: u32) -> Verdict {
-        let source = match job.source() {
-            Ok(source) => source,
-            Err(error) => return Verdict::Inconclusive(error),
-        };
-        match self.examine(source, job.timeout()) {
+        match self.examine(job) {
             Ok(()) => Verdict::Accepted,
             Err(verdict) => verdict,
         }

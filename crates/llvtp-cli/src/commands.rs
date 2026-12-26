@@ -486,13 +486,22 @@ fn info(mut args: Args) -> Result<bool> {
 /// The two semantic digests of each declaration.
 type Declared = BTreeMap<String, [Digest; 2]>;
 
-fn declared(manifest: &Manifest, options: LoadOptions, path: &str) -> Result<Declared> {
+fn declared(
+    manifest: &Manifest,
+    options: LoadOptions,
+    path: &str,
+    strict: bool,
+) -> Result<Declared> {
     let mut library = Library::open();
     // Names can share long parts in the file, but not here.
     let (limit, mut bytes) = (options.limits.memory, 0);
     let mut files = Files::new(manifest, options, [path]);
     let mut declared = Declared::new();
-    while let Some(Loaded { module, digests, .. }) = files.next_module(&mut library)? {
+    while let Some(loaded) = files.next_module(&mut library)? {
+        if strict {
+            loaded.require_theory(manifest).map_err(|error| in_file(path, error))?;
+        }
+        let Loaded { module, digests, .. } = loaded;
         for id in module.decl_ids() {
             let digest = digests.decl(id);
             let name = module.display_name(module.decl(id).name());
@@ -507,13 +516,14 @@ fn declared(manifest: &Manifest, options: LoadOptions, path: &str) -> Result<Dec
 }
 
 fn diff(mut args: Args) -> Result<bool> {
+    let strict = args.has("--theory");
     let (manifest, mut options) = load_options(&mut args)?;
     let [old, new] = args.positional()?;
     // Both are read at the same time.
     options.limits.memory /= 2;
     let (old, new) = std::thread::scope(|scope| {
-        let old = scope.spawn(|| declared(&manifest, options.clone(), &old));
-        let new = declared(&manifest, options.clone(), &new);
+        let old = scope.spawn(|| declared(&manifest, options.clone(), &old, strict));
+        let new = declared(&manifest, options.clone(), &new, strict);
         (old.join().expect("loading does not panic"), new)
     });
     let (old, new) = (old?, new?);

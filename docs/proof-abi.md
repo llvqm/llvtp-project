@@ -71,10 +71,12 @@ those it states for its imports, so they mean something only after linking.
 ## Libraries
 
 A library is a sequence of modules that link. A file holds one or more containers,
-one directly after the other, so linking files is as simple as concatenating them:
+one directly after the other. The usual extension is `.llvtp`, with `.llp` as
+its short form. The CLI detects the format from the contents. Files with either
+extension can be concatenated in dependency order.
 
 ```bash
-cat Init.llvtp Std.llvtp > both.llvtp
+cat Init.llvtp Std.llp > both.llp
 ```
 
 How declarations are divided into modules has no influence on any digest. The

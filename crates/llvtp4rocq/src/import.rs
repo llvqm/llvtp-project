@@ -2,7 +2,7 @@ use std::io::BufRead;
 
 use llvtp_ir::{
     BinderInfo, Constructor, Decl, Expr, ExprId, ExtChild, Head, InductiveBlock, InductiveType,
-    Level, LevelId, Limits, Meta, Module, ModuleBuilder, Name, NameId,
+    IrError, Level, LevelId, Limits, Meta, Module, ModuleBuilder, Name, NameId,
 };
 use llvtp_source::{ConstructorScan, ImportError, ImportErrorKind, Lines, get, push};
 use llvtp_theory::Manifest;
@@ -29,6 +29,7 @@ pub fn import(
         levels: vec![LevelId::ZERO],
         terms: Vec::new(),
         scan: ConstructorScan::default(),
+        universe_bytes: 0,
         declarations: 0,
         ended: false,
     };
@@ -46,6 +47,8 @@ struct Reader<'a> {
     levels: Vec<LevelId>,
     terms: Vec<ExprId>,
     scan: ConstructorScan,
+    /// Variable-length lists retained by heads beyond the builder's per-constant estimate.
+    universe_bytes: u64,
     declarations: usize,
     ended: bool,
 }
@@ -62,7 +65,7 @@ impl Lines for Reader<'_> {
 
     fn memory(&self) -> u64 {
         let ids = self.names.len() + self.levels.len() + self.terms.len();
-        self.builder.memory() + 4 * ids as u64
+        (self.builder.memory() + 4 * ids as u64).saturating_add(self.universe_bytes)
     }
 
     fn line(&mut self, line: Line) -> Result<()> {
@@ -231,12 +234,23 @@ impl Reader<'_> {
         })
     }
 
-    fn head(&self, name: u32, universes: &[u32], ty: u32) -> Result<Head> {
+    fn head(&mut self, name: u32, universes: &[u32], ty: u32, constructors: usize) -> Result<Head> {
+        // The export has one list. The IR owns one copy per head, including the type.
+        let copies = constructors as u64 + 1;
+        let bytes = (universes.len() as u64)
+            .saturating_mul(size_of::<NameId>() as u64)
+            .saturating_mul(copies);
+        let limit = self.builder.limits().memory;
+        if bytes > limit.saturating_sub(self.memory()) {
+            return Err(IrError::Limit { what: "memory", limit }.into());
+        }
+        self.universe_bytes += bytes;
         let level_params = universes.iter().map(|&id| self.name(id)).collect::<Result<_>>()?;
         Ok(Head { name: self.name(name)?, level_params, ty: self.term(ty)? })
     }
 
     fn def(&mut self, def: &ndjson::Def) -> Result<Decl> {
+        let head = self.head(def.name, &def.universes, def.ty, 0)?;
         let constraint = |(left, relation, right): &ndjson::Constraint| {
             let relation = match relation.as_str() {
                 "<" => Relation::Less,
@@ -246,7 +260,7 @@ impl Reader<'_> {
             Ok(Constraint { left: self.level(*left)?, relation, right: self.level(*right)? })
         };
         let constant = Constant {
-            head: self.head(def.name, &def.universes, def.ty)?,
+            head,
             value: self.term(def.value)?,
             is_opaque: def.opaque,
             constraints: def.constraints.iter().map(constraint).collect::<Result<_>>()?,
@@ -255,12 +269,21 @@ impl Reader<'_> {
     }
 
     fn inductive(&mut self, inductive: &ndjson::Inductive) -> Result<Decl> {
-        let head = self.head(inductive.name, &inductive.universes, inductive.ty)?;
+        let head = self.head(
+            inductive.name,
+            &inductive.universes,
+            inductive.ty,
+            inductive.constructors.len(),
+        )?;
         let ctors = (0..)
             .zip(&inductive.constructors)
             .map(|(index, ctor)| {
                 Ok(Constructor {
-                    head: self.head(ctor.name, &inductive.universes, ctor.ty)?,
+                    head: Head {
+                        name: self.name(ctor.name)?,
+                        level_params: head.level_params.clone(),
+                        ty: self.term(ctor.ty)?,
+                    },
                     inductive: head.name,
                     index,
                     num_params: inductive.params,

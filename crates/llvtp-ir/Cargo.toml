@@ -1,6 +1,6 @@
 [package]
 name = "llvtp-ir"
-description = "Theory-neutral proof IR, content digests and the .llvtp container"
+description = "Theory-neutral proof IR, content digests and the LLVTP container (.llvtp or .llp)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

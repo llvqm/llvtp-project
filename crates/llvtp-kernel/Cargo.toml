@@ -19,3 +19,6 @@ llvtp4agda.workspace = true
 llvtp4lean.workspace = true
 llvtp4rocq.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }

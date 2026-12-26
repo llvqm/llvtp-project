@@ -46,6 +46,31 @@ impl Shell {
 }
 
 #[test]
+fn llp_is_the_short_extension_for_all_theories() {
+    let shell = Shell::new();
+    let (help, _) = shell.expect(0, "help");
+    assert!(help.contains(".llvtp") && help.contains(".llp"), "{help}");
+    for (theory, input, record) in [
+        ("lean4", "core-4.37.0.ndjson", "1.0/core-4.37.0"),
+        ("rocq", "rocq/lists.ndjson", "1.1/rocq-lists"),
+        ("agda", "agda/lists.ndjson", "1.1/agda-lists"),
+    ] {
+        let input = fixture(input);
+        let import = |ext: &str| {
+            let path = format!("{theory}.{ext}");
+            shell.expect(0, &format!("import --theory {theory} {input} -o {path}"));
+            std::fs::read(shell.path(&path)).unwrap()
+        };
+        assert!(import("llp") == import("llvtp"), "different container bytes for {theory}");
+        shell.expect(0, &format!("diff --theory {theory} {theory}.llp {theory}.llvtp"));
+        let cert = fixture(&format!("../abi/{record}.cert"));
+        shell.expect(0, &format!("certificate --theory {theory} {theory}.llp {cert}"));
+    }
+    shell.expect(0, "check lean4.llp --backend llvtp --require funext --certificate proof.cert");
+    shell.expect(0, "certificate lean4.llvtp proof.cert");
+}
+
+#[test]
 fn modules_can_be_converted_and_compared() {
     let shell = Shell::new();
     let core = fixture("core-4.37.0.ndjson");
@@ -70,22 +95,22 @@ fn modules_can_be_converted_and_compared() {
     let source = std::fs::read_to_string(&core).unwrap();
     let end = source.find("{\"thm\"").unwrap();
     std::fs::write(&mini, &source[..end]).unwrap();
-    shell.expect(0, "import mini.ndjson -o first.llvtp --module-terms 200");
-    let line = format!("import {core} --base first.llvtp -o second.llvtp --module-terms 200");
+    shell.expect(0, "import mini.ndjson -o first.llp --module-terms 200");
+    let line = format!("import {core} --base first.llp -o second.llvtp --module-terms 200");
     let (out, _) = shell.expect(0, &line);
     let digest = imported.lines().next().unwrap().strip_prefix("module ").unwrap();
     assert!(out.contains(&format!("with base {digest}\n")), "{out}");
-    let (info, _) = shell.expect(0, "info first.llvtp second.llvtp");
+    let (info, _) = shell.expect(0, "info first.llp second.llvtp");
     assert!(info.starts_with(&format!("module {digest}\n")), "{info}");
     assert!(info.contains("\nmissing imports 0\n"), "{info}");
-    shell.expect(0, "export first.llvtp second.llvtp -o both.ndjson");
+    shell.expect(0, "export first.llp second.llvtp -o both.ndjson");
     shell.expect(0, "import both.ndjson -o b.llvtp");
     assert_eq!(read("a.llvtp"), read("b.llvtp"));
     // Alone, it can be looked at but not used.
     let (info, _) = shell.expect(0, "info second.llvtp --decl funext");
     assert!(info.contains("axioms unknown"), "{info}");
     shell.expect(1, "diff second.llvtp a.llvtp");
-    for line in ["export second.llvtp", "check second.llvtp", "export second.llvtp first.llvtp"] {
+    for line in ["export second.llvtp", "check second.llvtp", "export second.llvtp first.llp"] {
         let (_, err) = shell.expect(3, line);
         assert!(err.contains("second.llvtp") && err.contains("import"), "{err}");
     }
@@ -430,6 +455,33 @@ fn proofs_are_checked() {
     shell.expect(0, "certificate parts.llvtp a.cert");
     let (out, _) = shell.expect(0, "check parts.llvtp --cross-check --max-memory 4M");
     assert!(out.starts_with("accepted\n"), "{out}");
+}
+
+#[test]
+fn diff_checks_both_inputs_when_a_theory_is_selected() {
+    let shell = Shell::new();
+    let write = |path: &str, theory: &str, theory_revision| {
+        let meta = Meta { theory: theory.into(), theory_revision, ..Meta::default() };
+        let module = ModuleBuilder::new(Limits::default()).finish(meta);
+        std::fs::write(shell.path(path), encode(&module)).unwrap();
+    };
+    for theory in ["rocq", "agda"] {
+        let reference = fixture(&format!("{theory}/transport.ndjson"));
+        let stable = fixture(&format!("../abi/1.1/{theory}-transport.llvtp"));
+        shell.expect(0, &format!("diff --theory {theory} {reference} {stable}"));
+        write("current.llp", theory, 1);
+        write("old.llp", &format!("{theory}-draft"), 1);
+        // Even identical declarations cannot establish the theory of a file.
+        shell.expect(0, "diff old.llp current.llp");
+        for pair in ["old.llp current.llp", "current.llp old.llp"] {
+            let (out, err) = shell.expect(3, &format!("diff --theory {theory} {pair}"));
+            assert!(out.is_empty() && err.contains("old.llp") && err.contains("-draft"), "{err}");
+        }
+        write("unknown.llp", theory, 99);
+        let (_, err) = shell.expect(3, &format!("diff current.llp unknown.llp --theory {theory}"));
+        assert!(err.contains("unsupported theory revision: 99"), "{err}");
+        shell.expect(3, &format!("diff --theory lean4 {stable} {stable}"));
+    }
 }
 
 #[test]

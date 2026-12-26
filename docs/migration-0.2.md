@@ -84,6 +84,12 @@ target/release/llvtp diff --theory rocq tests/fixtures/rocq/transport.ndjson mig
 target/release/llvtp diff --theory agda tests/fixtures/agda/transport.ndjson migrated/agda/transport.llvtp
 ```
 
+Starting with 0.2.1, an explicit `--theory` on `diff` checks the theory and
+revision of both inputs. Without it, binary containers can still be compared
+across profiles. In 0.2.0, also run `llvtp info` on each container and verify
+that it reports `theory rocq revision 1` or `theory agda revision 1` as
+appropriate. A draft can have the same declaration digests.
+
 An exit status of 0 means the declarations and their dependencies have the
 same semantic digests. Regenerated source can rename bound variables.
 For example, recovering `Natural.v` from v0.1.2 and rechecking it with

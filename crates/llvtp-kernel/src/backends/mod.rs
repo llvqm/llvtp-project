@@ -139,11 +139,15 @@ fn excerpt(text: &str) -> String {
 }
 
 /// Whether what a prover made of the source is what the source was written for.
-fn compare(manifest: &Manifest, source: &Source, export: impl BufRead) -> Result<(), String> {
-    let limits = Limits::default();
+fn compare(
+    manifest: &Manifest,
+    source: &Source,
+    limits: &Limits,
+    export: impl BufRead,
+) -> Result<(), String> {
     let cannot = |error: &dyn fmt::Display| format!("cannot compare the result: {error}");
-    let module = import_whole(manifest, &limits, export).map_err(|error| cannot(&error))?;
-    let digests = ModuleDigests::compute(&module, &limits).map_err(|error| cannot(&error))?;
+    let module = import_whole(manifest, limits, export).map_err(|error| cannot(&error))?;
+    let digests = ModuleDigests::compute(&module, limits).map_err(|error| cannot(&error))?;
     let found: BTreeSet<_> = module
         .decl_ids()
         .map(|id| (module.display_name(module.decl(id).name()), digests.decl(id).semantic_closure))
@@ -155,4 +159,23 @@ fn compare(manifest: &Manifest, source: &Source, export: impl BufRead) -> Result
     let names: BTreeSet<_> = found.symmetric_difference(&expected).map(|(name, _)| name).collect();
     let names: Vec<_> = names.iter().take(10).map(|name| format!("`{name}`")).collect();
     Err(format!("the source was read as something else: {}", names.join(", ")))
+}
+
+#[test]
+fn comparison_observes_the_callers_limits() {
+    for (manifest, export) in [
+        (Manifest::rocq(), include_str!("../../../../tests/fixtures/rocq/transport.ndjson")),
+        (Manifest::agda(), include_str!("../../../../tests/fixtures/agda/transport.ndjson")),
+    ] {
+        let limits = Limits::default();
+        let module = import_whole(&manifest, &limits, export.as_bytes()).unwrap();
+        let digests = ModuleDigests::compute(&module, &limits).unwrap();
+        let mut emitter = crate::source::source_emitter(&manifest.theory).unwrap();
+        emitter.module(&module, &digests).unwrap();
+        let source = emitter.finish().unwrap();
+        compare(&manifest, &source, &limits, export.as_bytes()).unwrap();
+        let small = Limits { memory: 1024, ..limits };
+        let error = compare(&manifest, &source, &small, export.as_bytes()).unwrap_err();
+        assert!(error.contains("memory > 1024"), "{error}");
+    }
 }
