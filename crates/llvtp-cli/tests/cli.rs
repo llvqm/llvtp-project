@@ -36,11 +36,17 @@ impl Shell {
     }
 
     /// Runs a command, checks its exit status and returns both streams.
+    /// Point failures at the caller without logging arguments or captured output.
+    #[track_caller]
     fn expect(&self, status: i32, line: &str) -> (String, String) {
         let output = self.run(line);
+        assert!(
+            output.status.code() == Some(status),
+            "expected llvtp to exit with code {status}, got {}",
+            output.status
+        );
         let out = String::from_utf8(output.stdout).unwrap();
         let err = String::from_utf8(output.stderr).unwrap();
-        assert_eq!(output.status.code(), Some(status), "llvtp {line}\n{out}{err}");
         (out, err)
     }
 }
