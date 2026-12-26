@@ -21,8 +21,9 @@ pub struct Options {
     /// for what a check needs.
     pub stack: usize,
     /// Terms that a thread may make for one declaration. Whatever else it makes for one
-    /// counts as well: names, levels, lists and texts, and for a computed number with more
-    /// than 64 bits one term for every 64 bytes.
+    /// counts as well, including names, levels, lists, texts and entries in the
+    /// occurrence check's table. A computed number with more than 64 bits counts
+    /// as one term for every 64 bytes.
     pub terms: usize,
 }
 

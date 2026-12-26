@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::sync::Arc;
 
-use crate::control::{Meter, Result};
+use crate::control::{Meter, Result, limit};
 use crate::memo::{Memo, mix};
 use crate::nat::Nat;
 use llvtp_ir::shorten;
@@ -548,6 +548,15 @@ impl<'a> Store<'a> {
     #[inline(always)]
     pub fn step(&mut self) -> Result<()> {
         self.meter.step(self.own.terms.nodes.len() + self.other_terms, self.term_limit)
+    }
+
+    /// Temporary tables count only while they are in use. Check before growing one.
+    pub fn check_scratch(&self, entries: usize) -> Result<()> {
+        let used = self.own.terms.nodes.len() + self.other_terms;
+        if entries > self.term_limit.saturating_sub(used) {
+            return limit("too many terms");
+        }
+        Ok(())
     }
 
     /// Counts work that takes as long as this many steps. To be called when it is

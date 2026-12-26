@@ -250,12 +250,16 @@ impl Checker<'_> {
         let levels = self.store.params(&block.level_params);
         // The types cannot mention each other, because they are not declared yet.
         // That is found later, so only the names are of interest here.
-        let empty = Block { types: Vec::new(), ..block.clone() };
+        let empty = Block {
+            types: Vec::new(),
+            params: block.params,
+            level_params: block.level_params.clone(),
+        };
         let mut visited = Memo::default();
         for ty in &block.types {
             self.check_occurrences_in(ty.ty, 0, &empty, levels, &mut visited)?;
         }
-        let mut visited = Memo::default();
+        visited.clear();
         for ty in &block.types {
             for &(_, ty) in &ty.ctors {
                 self.check_occurrences_in(ty, 0, block, levels, &mut visited)?;
@@ -276,12 +280,22 @@ impl Checker<'_> {
         if matches!(node, Node::Bound(_) | Node::Sort(_) | Node::Nat(_) | Node::Str(_)) {
             return Ok(());
         }
-        let key = pair(depth, term.0);
+        // A closed term cannot refer to an outer parameter. Keep the root
+        // separate when it can introduce the parameters itself.
+        let scope = if self.store.loose(term) != 0 {
+            depth
+        } else if block.params != 0 {
+            depth.min(1)
+        } else {
+            0
+        };
+        let key = pair(scope, term.0);
         if visited.get(key).is_some() {
             return Ok(());
         }
-        visited.insert(key, 1);
         self.store.step()?;
+        self.store.check_scratch(visited.len() + 1)?;
+        visited.insert(key, 1);
         // Copies of nested types are kept apart by names that no module can
         // have. Lean uses this one and does not accept it in declarations.
         if let Node::Const(name, _) | Node::Proj(name, ..) = node {
@@ -872,5 +886,76 @@ mod tests {
         let mut work = Work::new(&mut checker, &block, &mut mentions);
         assert_eq!(*work.is_rec().unwrap_err(), late);
         assert_eq!(*work.is_reflexive().unwrap_err(), late);
+    }
+
+    #[test]
+    fn a_closed_field_type_is_visited_once_across_binders() {
+        let env = Loader::new(0).finish();
+        let control = Control { deadline: None, end: AtomicU32::new(1) };
+        const SIZE: usize = 128;
+        let mut checker = checker(&env, &control, 5 * SIZE);
+        let prop = checker.store.sort(Level::ZERO);
+        let bound = checker.store.term(Node::Bound(0));
+        let one = checker.store.term(Node::Pi(prop, bound));
+        let mut field = one;
+        for _ in 0..SIZE {
+            field = checker.store.term(Node::Pi(one, field));
+        }
+        let mut ty = checker.store.constant(env.known.nat, Levels::NONE);
+        for _ in 0..SIZE {
+            ty = checker.store.term(Node::Pi(field, ty));
+        }
+        let block = Block { level_params: Arc::new([]), params: 0, types: Vec::new() };
+        let mut visited = Memo::default();
+        checker.check_occurrences_in(ty, 0, &block, Levels::NONE, &mut visited).unwrap();
+        // The two chains of binders, the innermost field type and the result.
+        assert_eq!(visited.len(), 2 * SIZE + 2);
+    }
+
+    #[test]
+    fn open_occurrences_at_different_depths_share_the_term_budget() {
+        let env = Loader::new(0).finish();
+        let control = Control { deadline: None, end: AtomicU32::new(1) };
+        // Three terms and one name leave room for exactly two visits.
+        let mut checker = checker(&env, &control, 6);
+        let name = checker.store.fresh_name();
+        let constant = checker.store.constant(name, Levels::NONE);
+        let bound = checker.store.term(Node::Bound(0));
+        let term = checker.store.app(constant, bound);
+        let block = Block { level_params: Arc::new([]), params: 1, types: Vec::new() };
+        let mut visited = Memo::default();
+        checker.check_occurrences_in(term, 1, &block, Levels::NONE, &mut visited).unwrap();
+        assert_eq!(visited.len(), 2);
+        let error = checker.check_occurrences_in(term, 2, &block, Levels::NONE, &mut visited);
+        assert_eq!(*error.unwrap_err(), Stop::Limit("too many terms".into()));
+        assert_eq!(visited.len(), 2);
+        visited.clear();
+        checker.check_occurrences_in(term, 2, &block, Levels::NONE, &mut visited).unwrap();
+    }
+
+    #[test]
+    fn only_the_outer_binder_introduces_the_parameter() {
+        let env = Loader::new(0).finish();
+        let control = Control { deadline: None, end: AtomicU32::new(1) };
+        let mut checker = checker(&env, &control, 100);
+        let prop = checker.store.sort(Level::ZERO);
+        let name = checker.store.fresh_name();
+        let block = Block {
+            level_params: Arc::new([]),
+            params: 1,
+            types: vec![BlockType { name, ty: prop, ctors: Vec::new(), recursor: Name::ANONYMOUS }],
+        };
+        let constant = checker.store.constant(name, Levels::NONE);
+        let bound = checker.store.term(Node::Bound(0));
+        let result = checker.store.app(constant, bound);
+        let ctor = checker.store.term(Node::Pi(prop, result));
+        // Under another binder the same argument refers to a local variable.
+        for (term, depth) in [(result, 2), (ctor, 1)] {
+            let mut visited = Memo::default();
+            checker.check_occurrences_in(ctor, 0, &block, Levels::NONE, &mut visited).unwrap();
+            let error =
+                checker.check_occurrences_in(term, depth, &block, Levels::NONE, &mut visited);
+            assert!(matches!(*error.unwrap_err(), Stop::Rejected(_)));
+        }
     }
 }
