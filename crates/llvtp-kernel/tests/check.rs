@@ -1163,9 +1163,7 @@ fn audit_soon(module: &Module, axioms: Option<Vec<PermittedAxiom>>) -> Report {
     report
 }
 
-/// The time limit starts with the checkers, so the audit must not take long.
-#[test]
-fn constructors_with_a_common_type_are_audited_soon() {
+fn constructors_with_a_common_type() -> Module {
     const COUNT: u32 = 5000;
     const FIELDS: u32 = 100_000;
     let mut b = ModuleBuilder::new(Limits::default());
@@ -1220,8 +1218,27 @@ fn constructors_with_a_common_type_are_audited_soon() {
         }]),
     };
     b.add_decl(Decl::Inductive(Box::new(block(FIELDS)))).unwrap();
-    let report = audit_soon(&b.finish(lean_meta("4.37.0")), None);
+    b.finish(lean_meta("4.37.0"))
+}
+
+/// The time limit starts with the checkers, so the audit must not take long.
+#[test]
+fn constructors_with_a_common_type_are_audited_soon() {
+    let report = audit_soon(&constructors_with_a_common_type(), None);
     assert_eq!(report.outcome, Outcome::Accepted);
+}
+
+#[test]
+fn constructors_with_a_common_type_respect_the_native_timeout() {
+    let mut environment = Environment::new(Manifest::lean4(), LoadOptions::default());
+    environment.load_containers(&encode(&constructors_with_a_common_type())[..]).unwrap();
+    let timeout = std::time::Duration::from_millis(20);
+    let options = CheckOptions { timeout, ..CheckOptions::default() };
+    let start = std::time::Instant::now();
+    let report = run(&environment, &[&Native], &options);
+    assert!(start.elapsed() < SHORT, "{:?}", start.elapsed());
+    assert_eq!(report.outcome, Outcome::Inconclusive);
+    assert!(report.diagnostics[0].contains("out of time"), "{:?}", report.diagnostics);
 }
 
 /// A certificate can permit any number of axioms, and so can the options.
