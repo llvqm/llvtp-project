@@ -12,15 +12,17 @@ use std::fs::File;
 use std::io::{BufReader, Write};
 use std::mem::offset_of;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 use std::ptr;
 use std::time::Duration;
 
 use llvtp_ir::{ClosedTerm, IrError, Meta, printable_lines};
 use llvtp_kernel::{
-    BACKENDS, BackendError, Backends, Capabilities, CheckOptions, Choice, EnvError, Environment,
-    LoadError, LoadOptions, Outcome, Output, Report, TermError,
+    BackendError, Backends, Capabilities, CertError, Certificate, CheckOptions, Choice, EnvError,
+    Environment, LoadError, LoadOptions, Outcome, Output, Report, TermError,
 };
-use llvtp_theory::{AuditOptions, Manifest, PermittedAxiom};
+use llvtp_source::{EmitError as SourceError, ImportErrorKind as SourceImport};
+use llvtp_theory::{AuditOptions, Manifest, PermittedAxiom, agda, rocq};
 use llvtp4lean::{EmitError, ImportError, ImportErrorKind, emit_term};
 
 pub type Status = i32;
@@ -58,19 +60,26 @@ statuses! {
 
 const FORMAT_CONTAINER: u32 = 1;
 const FORMAT_LEAN4_EXPORT: u32 = 2;
+const FORMAT_ROCQ_EXPORT: u32 = 3;
+const FORMAT_ROCQ_SOURCE: u32 = 4;
+const FORMAT_AGDA_EXPORT: u32 = 5;
+const FORMAT_AGDA_SOURCE: u32 = 6;
 
 const CHECK_NO_DEFAULT_AXIOMS: u32 = 1;
 const CHECK_ALLOW_OTHER_REVISION: u32 = 2;
 
 /// Version of this interface: `LLVTP_ABI_MAJOR` and `LLVTP_ABI_MINOR` of the
 /// header. Containers have a version of their own.
-const ABI_VERSION: (u32, u32) = (1, 0);
+const ABI_VERSION: (u32, u32) = (1, 1);
 
 /// Option structs larger than this are taken for garbage.
 const MAX_STRUCT_SIZE: usize = 4096;
 
 pub struct Env {
     environment: Environment,
+    // The 1.0 constructor allows structural imports for later audit.
+    require_theory: bool,
+    rocq_exporter: Option<PathBuf>,
     diagnostics: Vec<String>,
 }
 
@@ -124,6 +133,20 @@ pub struct EnvOptions {
 impl EnvOptions {
     /// Size of the struct in ABI 1.0.
     const FIRST_SIZE: usize = offset_of!(Self, max_memory) + size_of::<u64>();
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct TheoryOptions {
+    struct_size: u32,
+    reserved: u32,
+    theory: Str,
+    rocq_exporter: Str,
+}
+
+impl TheoryOptions {
+    /// Size of the struct in ABI 1.1.
+    const FIRST_SIZE: usize = offset_of!(Self, rocq_exporter) + size_of::<Str>();
 }
 
 #[repr(C)]
@@ -194,20 +217,28 @@ fn guard(body: impl FnOnce() -> Result<(), Status>) -> Status {
 }
 
 /// Like [`guard`], and keeps the message in the environment.
-unsafe fn guard_env(
+unsafe fn guard_handle(
     env: *mut Env,
-    body: impl FnOnce(&mut Environment) -> Result<(), Failure>,
+    body: impl FnOnce(&mut Env) -> Result<(), Failure>,
 ) -> Status {
     guard(|| {
         // SAFETY: the caller passes null or a live handle that no other
         // thread is using.
         let env = unsafe { env.as_mut() }.ok_or(E_ARGUMENT)?;
         env.diagnostics.clear();
-        body(&mut env.environment).map_err(|failure| {
+        body(env).map_err(|failure| {
             env.diagnostics.extend(failure.message.map(|text| printable_lines(&text)));
             failure.status
         })
     })
+}
+
+unsafe fn guard_env(
+    env: *mut Env,
+    body: impl FnOnce(&mut Environment) -> Result<(), Failure>,
+) -> Status {
+    // SAFETY: the caller passes null or a live handle.
+    unsafe { guard_handle(env, |env| body(&mut env.environment)) }
 }
 
 /// Initialises an out-parameter.
@@ -304,6 +335,13 @@ fn load_status(error: &LoadError) -> Status {
         LoadError::Io(_) => E_IO,
         LoadError::Ir(error) => ir_status(error),
         LoadError::Import(error) => import_status(error),
+        LoadError::ImportSource(error) => match &error.kind {
+            SourceImport::Io(_) => E_IO,
+            SourceImport::Ir(error) => ir_status(error),
+            SourceImport::UnsupportedFormat { .. } => E_VERSION,
+            SourceImport::UnknownProducer(_) => E_THEORY,
+            SourceImport::Format(_) => E_FORMAT,
+        },
         LoadError::Nothing => E_FORMAT,
         LoadError::TooLarge(_) => E_LIMIT,
         _ => E_INTERNAL,
@@ -324,6 +362,8 @@ impl From<EnvError> for Failure {
             EnvError::Emit(EmitError::Io(_)) => E_IO,
             EnvError::Emit(EmitError::TooLarge) => E_LIMIT,
             EnvError::Emit(_) => E_THEORY,
+            EnvError::Source(SourceError::Limit(_)) => E_LIMIT,
+            EnvError::Source(SourceError::Unsupported(_)) => E_UNSUPPORTED,
             _ => E_INTERNAL,
         };
         Self::new(status, error)
@@ -379,19 +419,70 @@ pub unsafe extern "C" fn llvtp_status_string_v1(status: Status, result: *mut Str
     })
 }
 
+fn backend_caps(theory: &str, backend: &str) -> Result<u64, Status> {
+    let known = llvtp_kernel::checkers(theory);
+    if known.is_empty() {
+        return Err(E_THEORY);
+    }
+    if !known.contains(&backend) {
+        return Err(E_UNAVAILABLE);
+    }
+    let Capabilities { reports_count, enforces_axioms, explains_rejection } =
+        llvtp_kernel::capabilities(backend).ok_or(E_UNAVAILABLE)?;
+    Ok(u64::from(reports_count)
+        | u64::from(enforces_axioms) << 1
+        | u64::from(explains_rejection) << 2)
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn llvtp_backend_caps_v1(backend: Str, result: *mut u64) -> Status {
+    // SAFETY: as for the theory-specific function, with a static theory name.
+    unsafe { llvtp_theory_backend_caps_v1(Str::of("lean4"), backend, result) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn llvtp_theory_backend_caps_v1(
+    theory: Str,
+    backend: Str,
+    result: *mut u64,
+) -> Status {
     guard(|| {
         // SAFETY: the caller passes null or valid pointers.
-        let (result, backend) = unsafe { (out(result, 0)?, text(backend)?) };
-        let known = Some(backend).filter(|name| BACKENDS.contains(name));
-        let Capabilities { reports_count, enforces_axioms, explains_rejection } =
-            known.and_then(llvtp_kernel::capabilities).ok_or(E_UNAVAILABLE)?;
-        *result = u64::from(reports_count)
-            | u64::from(enforces_axioms) << 1
-            | u64::from(explains_rejection) << 2;
+        let (result, theory, backend) = unsafe { (out(result, 0)?, text(theory)?, text(backend)?) };
+        *result = backend_caps(theory, backend)?;
         Ok(())
     })
+}
+
+fn create(
+    profile: Option<(Manifest, Option<PathBuf>)>,
+    opts: Option<EnvOptions>,
+) -> Result<*mut Env, Status> {
+    let mut load = LoadOptions::default();
+    let limits = &mut load.limits;
+    if let Some(opts) = opts {
+        if opts.reserved != 0 {
+            return Err(E_ARGUMENT);
+        }
+        if opts.max_container_bytes != 0 {
+            limits.container_bytes = opts.max_container_bytes;
+        }
+        if opts.max_terms != 0 {
+            limits.exprs = opts.max_terms.try_into().map_err(|_| E_ARGUMENT)?;
+        }
+        if opts.max_memory != 0 {
+            limits.memory = opts.max_memory;
+        }
+    }
+    let require_theory = profile.is_some();
+    let (manifest, rocq_exporter) = profile.unwrap_or_else(|| (Manifest::lean4(), None));
+    let environment = Environment::new(manifest, load);
+    Ok(Box::into_raw(Box::new(Env {
+        environment,
+        require_theory,
+        rocq_exporter,
+        diagnostics: Vec::new(),
+    })))
 }
 
 #[unsafe(no_mangle)]
@@ -403,24 +494,41 @@ pub unsafe extern "C" fn llvtp_env_create_v1(
         // SAFETY: the caller passes null or valid pointers.
         let (result, opts) =
             unsafe { (out(result, ptr::null_mut())?, options(opts, EnvOptions::FIRST_SIZE)?) };
-        let mut load = LoadOptions::default();
-        let limits = &mut load.limits;
-        if let Some(opts) = opts {
-            if opts.reserved != 0 {
-                return Err(E_ARGUMENT);
-            }
-            if opts.max_container_bytes != 0 {
-                limits.container_bytes = opts.max_container_bytes;
-            }
-            if opts.max_terms != 0 {
-                limits.exprs = opts.max_terms.try_into().map_err(|_| E_ARGUMENT)?;
-            }
-            if opts.max_memory != 0 {
-                limits.memory = opts.max_memory;
-            }
+        *result = create(None, opts)?;
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn llvtp_env_create_for_theory_v1(
+    profile: *const TheoryOptions,
+    opts: *const EnvOptions,
+    result: *mut *mut Env,
+) -> Status {
+    guard(|| {
+        // SAFETY: the caller passes null or valid pointers.
+        let (result, profile, opts) = unsafe {
+            (
+                out(result, ptr::null_mut())?,
+                options(profile, TheoryOptions::FIRST_SIZE)?,
+                options(opts, EnvOptions::FIRST_SIZE)?,
+            )
+        };
+        let profile = profile.ok_or(E_ARGUMENT)?;
+        if profile.reserved != 0 {
+            return Err(E_ARGUMENT);
         }
-        let environment = Environment::new(Manifest::lean4(), load);
-        *result = Box::into_raw(Box::new(Env { environment, diagnostics: Vec::new() }));
+        // SAFETY: the strings are borrowed for the duration of this call.
+        let (theory, exporter) = unsafe { (text(profile.theory)?, text(profile.rocq_exporter)?) };
+        let manifest = Manifest::builtin(theory).ok_or(E_THEORY)?;
+        let exporter = match exporter {
+            "" => None,
+            dir if theory == rocq::THEORY && !dir.contains('\0') => {
+                Some(std::path::absolute(dir).map_err(|_| E_IO)?)
+            }
+            _ => return Err(E_ARGUMENT),
+        };
+        *result = create(Some((manifest, exporter)), opts)?;
         Ok(())
     })
 }
@@ -429,7 +537,7 @@ pub unsafe extern "C" fn llvtp_env_create_v1(
 pub unsafe extern "C" fn llvtp_env_free_v1(env: *mut Env) -> Status {
     guard(|| {
         if !env.is_null() {
-            // SAFETY: the handle came from `llvtp_env_create_v1` and is given
+            // SAFETY: the handle came from an environment constructor and is given
             // up by the caller.
             drop(unsafe { Box::from_raw(env) });
         }
@@ -444,30 +552,33 @@ pub unsafe extern "C" fn llvtp_env_import_v1(
     data: *const u8,
     len: usize,
 ) -> Status {
-    let import = |environment: &mut Environment| {
+    let import = |env: &mut Env| {
         // SAFETY: the caller passes null or `len` readable bytes.
         let data = unsafe { slice(data, len) }?;
-        import_from(environment, format, data)
+        import_from(env, format, data)
     };
     // SAFETY: the caller passes null or a live handle.
-    unsafe { guard_env(env, import) }
+    unsafe { guard_handle(env, import) }
 }
 
-fn import_from(
-    environment: &mut Environment,
-    format: u32,
-    input: impl std::io::BufRead,
-) -> Result<(), Failure> {
-    match format {
-        FORMAT_CONTAINER => environment.load_containers(input)?,
-        FORMAT_LEAN4_EXPORT => environment.load_lean_export(input)?,
+fn import_from(env: &mut Env, format: u32, input: impl std::io::BufRead) -> Result<(), Failure> {
+    let environment = &mut env.environment;
+    match (format, environment.manifest().theory.as_str()) {
+        (FORMAT_CONTAINER, _) if env.require_theory => {
+            environment.load_containers_for_theory(input)?
+        }
+        (FORMAT_CONTAINER, _) => environment.load_containers(input)?,
+        (FORMAT_LEAN4_EXPORT, "lean4") => environment.load_lean_export(input)?,
+        (FORMAT_ROCQ_EXPORT, rocq::THEORY) | (FORMAT_AGDA_EXPORT, agda::THEORY) => {
+            environment.load_prover_export(input)?;
+        }
         _ => return Err(unknown_format(format)),
     }
     Ok(())
 }
 
 fn unknown_format(format: u32) -> Failure {
-    Failure::new(E_ARGUMENT, format!("unknown format {format}"))
+    Failure::new(E_ARGUMENT, format!("format {format} is not valid for this operation and theory"))
 }
 
 fn io_failure(path: &str) -> impl Fn(std::io::Error) -> Failure {
@@ -476,14 +587,14 @@ fn io_failure(path: &str) -> impl Fn(std::io::Error) -> Failure {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn llvtp_env_import_file_v1(env: *mut Env, format: u32, path: Str) -> Status {
-    let import = |environment: &mut Environment| {
+    let import = |env: &mut Env| {
         // SAFETY: the caller passes a valid string.
         let path = unsafe { text(path) }?;
         let file = File::open(path).map_err(io_failure(path))?;
-        import_from(environment, format, BufReader::with_capacity(1 << 20, file))
+        import_from(env, format, BufReader::with_capacity(1 << 20, file))
     };
     // SAFETY: the caller passes null or a live handle.
-    unsafe { guard_env(env, import) }
+    unsafe { guard_handle(env, import) }
 }
 
 #[unsafe(no_mangle)]
@@ -528,9 +639,12 @@ pub unsafe extern "C" fn llvtp_export_v1(env: *mut Env, format: u32, result: *mu
 }
 
 fn export_to(environment: &Environment, format: u32, out: &mut impl Write) -> Result<(), Failure> {
-    match format {
-        FORMAT_CONTAINER => environment.write_containers(out)?,
-        FORMAT_LEAN4_EXPORT => environment.write_lean_export(out)?,
+    match (format, environment.manifest().theory.as_str()) {
+        (FORMAT_CONTAINER, _) => environment.write_containers(out)?,
+        (FORMAT_LEAN4_EXPORT, "lean4") => environment.write_lean_export(out)?,
+        (FORMAT_ROCQ_SOURCE, rocq::THEORY) | (FORMAT_AGDA_SOURCE, agda::THEORY) => {
+            environment.write_prover_source(out)?;
+        }
         _ => return Err(unknown_format(format)),
     }
     Ok(())
@@ -597,7 +711,8 @@ pub unsafe extern "C" fn llvtp_check_v1(
         Err(status) => return status,
     };
     let mut outcome = OK;
-    let check = |environment: &mut Environment| {
+    let check = |env: &mut Env| {
+        let environment = &env.environment;
         // SAFETY: the caller passes null or a valid struct.
         let opts = unsafe { options(opts, CheckOptionsV1::FIRST_SIZE) }?;
         let opts = opts.unwrap_or(CheckOptionsV1 {
@@ -621,18 +736,18 @@ pub unsafe extern "C" fn llvtp_check_v1(
         // SAFETY: as above.
         let options = unsafe { check_options(environment, &opts) }?;
 
-        let default = [Str::of(BACKENDS[0])];
+        let available = llvtp_kernel::checkers(&environment.manifest().theory);
+        let default = [Str::of(available.first().ok_or(E_THEORY)?)];
         let names = if names.is_empty() { &default[..] } else { names };
         // SAFETY: as above.
         let names = names.iter().map(|&name| unsafe { text(name) });
         let names = names.collect::<Result<Vec<_>, _>>()?;
-        // There are others for the theories that this interface does not have.
-        if let Some(other) = names.iter().find(|name| !BACKENDS.contains(name)) {
+        if let Some(other) = names.iter().find(|name| !available.contains(name)) {
             return Err(Failure::new(E_UNAVAILABLE, BackendError::Unknown((*other).to_owned())));
         }
         let backends = |meta: &Meta| -> Result<Backends<'_>, Failure> {
             let toolchain = Choice::new(Some(spec).filter(|spec| !spec.is_empty()), meta);
-            llvtp_kernel::backends(names, toolchain)
+            llvtp_kernel::backends_with_exporter(names, toolchain, env.rocq_exporter.as_deref())
                 .map_err(|error| Failure::new(E_UNAVAILABLE, error))
         };
         let report = environment.check_with(backends, &options)?;
@@ -642,10 +757,33 @@ pub unsafe extern "C" fn llvtp_check_v1(
         Ok(())
     };
     // SAFETY: the caller passes null or a live handle.
-    match unsafe { guard_env(env, check) } {
+    match unsafe { guard_handle(env, check) } {
         OK => outcome,
         status => status,
     }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn llvtp_certificate_validate_v1(env: *mut Env, certificate: Str) -> Status {
+    let validate = |environment: &mut Environment| {
+        // SAFETY: the caller passes a valid string for the duration of this call.
+        let input = unsafe { text(certificate) }?;
+        let certificate: Certificate =
+            input.parse().map_err(|error| Failure::new(E_FORMAT, error))?;
+        environment.validate(&certificate)?.map_err(|error| {
+            let status = match &error {
+                CertError::Malformed { .. } | CertError::NoCheckers => E_FORMAT,
+                CertError::Mismatch { .. } => E_STATE,
+                CertError::Revoked { .. } => E_REVOKED,
+                CertError::UnknownChecker { .. } | CertError::NotEnough { .. } => E_UNSUPPORTED,
+                CertError::Audit(_) => E_REFUSED,
+                _ => E_INTERNAL,
+            };
+            Failure::new(status, error)
+        })
+    };
+    // SAFETY: the caller passes null or a live handle.
+    unsafe { guard_env(env, validate) }
 }
 
 /// What all questions about terms have in common.
@@ -666,6 +804,9 @@ unsafe fn question<'a>(
 ) -> Result<Question<'a>, Failure> {
     // SAFETY: the caller passes null or a live handle, which is not changed.
     let report = unsafe { report.as_ref() }.ok_or(E_ARGUMENT)?;
+    if environment.manifest().theory != "lean4" {
+        return Err(Failure::new(E_UNSUPPORTED, "questions about terms require lean4"));
+    }
     // SAFETY: the caller passes null or a valid struct.
     let opts = unsafe { options(opts, TermOptions::FIRST_SIZE) }?;
     let mut timeout = CheckOptions::default().timeout;

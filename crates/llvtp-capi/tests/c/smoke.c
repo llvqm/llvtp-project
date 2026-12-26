@@ -4,19 +4,7 @@
  *
  * Usage: smoke CORE_EXPORT FORGED_EXPORT TOOLCHAIN SCRATCH_FILE
  * TOOLCHAIN may be "-" to leave out what needs an installed Lean. */
-#include <llvtp.h>
-
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
-#define CHECK(condition)                                                       \
-    do {                                                                       \
-        if (!(condition)) {                                                    \
-            fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition);    \
-            exit(1);                                                           \
-        }                                                                      \
-    } while (0)
+#include "client.h"
 
 /* The layout is part of the ABI. */
 _Static_assert(sizeof(llvtp_str) == 2 * sizeof(void *), "llvtp_str");
@@ -35,31 +23,6 @@ _Static_assert(offsetof(llvtp_check_options_v1, axioms) == 40, "axioms");
 _Static_assert(offsetof(llvtp_check_options_v1, required) == 56, "required");
 _Static_assert(offsetof(llvtp_check_options_v1, timeout_ms) == 72, "timeout_ms");
 #endif
-
-static llvtp_str str(const char *text) {
-    llvtp_str out = {(const uint8_t *)text, strlen(text)};
-    return out;
-}
-
-static int contains(llvtp_str text, const char *part) {
-    size_t len = strlen(part);
-    for (size_t at = 0; at + len <= text.len; at++)
-        if (memcmp(text.ptr + at, part, len) == 0) return 1;
-    return 0;
-}
-
-static llvtp_buf read_file(const char *path) {
-    FILE *file = fopen(path, "rb");
-    CHECK(file != NULL);
-    CHECK(fseek(file, 0, SEEK_END) == 0);
-    long len = ftell(file);
-    CHECK(len > 0);
-    rewind(file);
-    llvtp_buf out = {malloc((size_t)len), (size_t)len};
-    CHECK(out.ptr != NULL && fread(out.ptr, 1, out.len, file) == out.len);
-    fclose(file);
-    return out;
-}
 
 static llvtp_env *load(uint32_t format, llvtp_buf data) {
     llvtp_env *env = NULL;
@@ -430,6 +393,10 @@ static void check_proofs(llvtp_buf core, llvtp_buf forged, const char *toolchain
     CHECK(llvtp_report_certificate_v1(report, &text) == LLVTP_OK);
     CHECK(contains(text, "checker nanoda") && contains(text, "checker llvtp"));
     CHECK(contains(text, " propext\n"));
+#if LLVTP_ABI_MINOR >= 1
+    /* Validation also works on a Lean environment created by the 1.0 entry point. */
+    CHECK(llvtp_certificate_validate_v1(env, text) == LLVTP_OK);
+#endif
     CHECK(llvtp_report_diag_count_v1(report, &count) == LLVTP_OK && count == 0);
     CHECK(llvtp_report_free_v1(report) == LLVTP_OK);
     CHECK(llvtp_check_v1(env, NULL, &report) == LLVTP_OK);

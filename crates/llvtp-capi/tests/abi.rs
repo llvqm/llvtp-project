@@ -23,7 +23,15 @@ fn run(command: &mut Command) -> String {
 fn library_dir() -> PathBuf {
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).parent().unwrap();
     run(Command::new(env!("CARGO"))
-        .args(["build", "--offline", "--quiet", "--package", "llvtp-capi", "--target-dir"])
+        .args([
+            "build",
+            "--offline",
+            "--locked",
+            "--quiet",
+            "--package",
+            "llvtp-capi",
+            "--target-dir",
+        ])
         .arg(target));
     target.join("debug")
 }
@@ -59,17 +67,22 @@ fn symbols_of_abi_1_0_are_kept() {
     }
 }
 
-fn c_client(name: &str, include: &Path) {
+fn compile(name: &str, include: &Path, source: &str) -> PathBuf {
     let dir = library_dir();
     let program = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     run(Command::new("cc")
         .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic", "-I"])
         .arg(include)
-        .arg(root().join("tests/c/smoke.c"))
+        .arg(root().join("tests/c").join(source))
         .arg(library(&dir))
         .arg(format!("-Wl,-rpath,{}", dir.display()))
         .arg("-o")
         .arg(&program));
+    program
+}
+
+fn c_client(name: &str, include: &Path) {
+    let program = compile(name, include, "smoke.c");
     let scratch = llvtp4lean::TempDir::new().unwrap();
     let fixtures = root().join("../../tests/fixtures");
     std::thread::scope(|scope| {
@@ -91,6 +104,73 @@ fn c_client(name: &str, include: &Path) {
             });
         }
     });
+}
+
+#[test]
+fn symbols_of_abi_1_1_are_kept() {
+    let recorded = symbols("../../tests/abi/1.1/v1.symbols");
+    let now = symbols("abi/v1.symbols");
+    assert!(recorded.len() > symbols("../../tests/abi/1.0/v1.symbols").len());
+    for symbol in recorded {
+        assert!(now.contains(&symbol), "{symbol} is gone");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn c_clients_of_abi_1_1_can_select_the_prover() {
+    let project = root().join("../..").canonicalize().unwrap();
+    let reference = project.join("tests/abi/1.1");
+    let scratch = llvtp4lean::TempDir::new().unwrap();
+    let clients = [
+        compile("profiles-1.1", &reference, "profiles.c"),
+        compile("profiles", &root().join("include"), "profiles.c"),
+    ];
+    let home = std::env::home_dir().unwrap_or_default();
+    for (theory, other, variable, default, required) in [
+        ("rocq", "agda", "ROCQ_PREFIX", ".opam/llvtp-rocq-9.3.1", "LLVTP_REQUIRE_ROCQ"),
+        ("agda", "rocq", "AGDA_PREFIX", ".local/share/llvtp/agda-2.9.0", "LLVTP_REQUIRE_AGDA"),
+    ] {
+        let prefix = std::env::var_os(variable).map_or_else(|| home.join(default), PathBuf::from);
+        let installed = prefix.join("bin").join(theory).is_file();
+        let mut exporter = "";
+        let tools = if installed {
+            let link = scratch.path().join(theory);
+            std::os::unix::fs::symlink(prefix.canonicalize().unwrap(), link).unwrap();
+            if theory == "rocq" {
+                run(&mut Command::new(project.join("scripts/rocq_exporter.sh")));
+                exporter = "exporter";
+                std::os::unix::fs::symlink(
+                    project.join("target/rocq-exporter"),
+                    scratch.path().join(exporter),
+                )
+                .unwrap();
+            }
+            theory
+        } else {
+            assert!(
+                std::env::var_os(required).is_none(),
+                "missing {theory} in {}",
+                prefix.display()
+            );
+            eprintln!("SKIPPED checking proofs with {theory} through C");
+            "-"
+        };
+        for client in &clients {
+            run(Command::new(client)
+                .current_dir(scratch.path())
+                .env("LLVTP_ROCQ_EXPORTER", exporter)
+                .arg(theory)
+                .arg(project.join(format!("tests/fixtures/{theory}/lists.ndjson")))
+                .arg(reference.join(format!("{theory}-lists.llvtp")))
+                .arg(reference.join(format!("{theory}-lists.cert")))
+                .arg(reference.join(format!("{other}-lists.llvtp")))
+                .arg(reference.join(format!("{other}-lists.cert")))
+                .arg("source")
+                .arg(tools)
+                .arg(exporter));
+        }
+    }
 }
 
 #[test]
