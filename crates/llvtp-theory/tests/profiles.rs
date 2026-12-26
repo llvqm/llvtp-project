@@ -1,11 +1,11 @@
-//! What the drafts for Rocq and Agda refuse in modules that their importers do not make.
+//! What the profiles for Rocq and Agda refuse in modules that their importers do not make.
 
 use llvtp_ir::{
     Constructor, Decl, Expr, ExprId, ExtNode, Head, InductiveBlock, InductiveType, Level, LevelId,
     Library, Limits, Meta, Module, ModuleBuilder, ModuleDigests, Name, NameId,
 };
 use llvtp_theory::agda::Node;
-use llvtp_theory::rocq::{Constant, Fix, Match};
+use llvtp_theory::rocq::{Constant, Fix};
 use llvtp_theory::{AuditOptions, Auditor, Manifest};
 
 /// Why the audit refuses a module, one reason for each line.
@@ -76,7 +76,7 @@ impl Maker {
 
     /// The lowest universe of types, as each theory has it.
     fn set(&mut self) -> ExprId {
-        if self.meta.theory == "agda-draft" {
+        if self.meta.theory == "agda" {
             let zero = self.ext(Node::Zero.node());
             self.ext(Node::Set(zero).node())
         } else {
@@ -149,7 +149,7 @@ fn all_that_is_stored_about_data_has_to_be_right() {
             block.types[0].head.level_params = Box::new([block.types[0].head.name]);
         }),
     ];
-    for manifest in [Manifest::rocq_draft(), Manifest::agda_draft()] {
+    for manifest in [Manifest::rocq(), Manifest::agda()] {
         let mut maker = Maker::new(&manifest);
         let good = maker.numbers();
         maker.declare(Decl::Inductive(Box::new(good)));
@@ -174,7 +174,7 @@ fn all_that_is_stored_about_data_has_to_be_right() {
 /// Constructors can take values of plain types that come before, and of no others.
 #[test]
 fn data_can_have_other_data_in_it() {
-    for manifest in [Manifest::rocq_draft(), Manifest::agda_draft()] {
+    for manifest in [Manifest::rocq(), Manifest::agda()] {
         for is_good in [true, false] {
             let mut maker = Maker::new(&manifest);
             let mut numbers = maker.numbers();
@@ -199,72 +199,95 @@ fn data_can_have_other_data_in_it() {
     }
 }
 
-/// A `fix` in a `fix` is found wherever it is, also behind constants.
+/// Rocq 9.3.1 checks the decrease of both fixpoints. The audit still checks
+/// the layout of every node, including those under another fixpoint.
 #[test]
-fn no_way_around_the_rule_for_fix() {
-    let manifest = Manifest::rocq_draft();
-    // The body of the outer function, from the type of numbers, a proper `fix` and the
-    // name of a constant that is one.
-    type Body = fn(&mut Maker, ExprId, ExprId, ExprId) -> ExprId;
-    let bodies: [(&str, bool, Body); 8] = [
-        ("nothing", true, |maker, _, _, _| maker.var(0)),
-        ("itself", true, |maker, _, _, _| {
-            let [function, argument] = [1, 0].map(|index| maker.var(index));
-            maker.builder.expr(Expr::App(function, argument)).unwrap()
-        }),
-        ("an argument", false, |maker, _, fix, _| {
-            let argument = maker.var(0);
-            maker.builder.expr(Expr::App(fix, argument)).unwrap()
-        }),
-        ("a constant", false, |maker, _, _, constant| {
-            let argument = maker.var(0);
-            maker.builder.expr(Expr::App(constant, argument)).unwrap()
-        }),
-        ("a constant with the constant", false, |maker, _, _, _| {
-            let (outer, argument) = (maker.constant("T.indirect"), maker.var(0));
-            maker.builder.expr(Expr::App(outer, argument)).unwrap()
-        }),
-        ("a function", false, |maker, ty, _, constant| maker.lam(ty, constant)),
-        ("the type of a function", false, |maker, _, _, constant| {
-            let argument = maker.var(0);
-            maker.lam(constant, argument)
-        }),
-        ("a branch", false, |maker, ty, _, constant| {
-            let value = maker.var(0);
-            let branch = |binders, expr| llvtp_ir::ExtChild { binders, expr };
-            let (result, branches) = (branch(1, ty), vec![branch(0, value), branch(1, constant)]);
-            maker.ext(Match { ty, result, value, branches }.node())
-        }),
-    ];
-    for (what, is_good, body) in bodies {
+fn a_nested_fix_has_to_be_well_formed() {
+    let manifest = Manifest::rocq();
+    for valid in [true, false] {
         let mut maker = Maker::new(&manifest);
         let numbers = maker.numbers();
         maker.declare(Decl::Inductive(Box::new(numbers)));
         let ty = maker.constant("T.N");
         let arrow = maker.arrow(ty, ty);
-        let define = |maker: &mut Maker, name: &str, value| {
-            let head = Head { name: maker.name(name), level_params: Box::default(), ty: arrow };
-            let constant = Constant { head, value, is_opaque: false, constraints: Vec::new() };
-            let decl = constant.decl(&mut maker.builder).unwrap();
-            maker.declare(decl);
-        };
         let variable = maker.var(0);
         let identity = maker.lam(ty, variable);
-        let fix = maker.ext(Fix { ty: arrow, body: identity, argument: 0 }.node());
-        define(&mut maker, "T.direct", fix);
-        let direct = maker.constant("T.direct");
-        define(&mut maker, "T.indirect", direct);
-        let inner = body(&mut maker, ty, fix, direct);
-        let inner = maker.lam(ty, inner);
-        let outer = maker.ext(Fix { ty: arrow, body: inner, argument: 0 }.node());
-        define(&mut maker, "T.outer", outer);
-        // It makes no difference how deep it is in a term.
-        let around = maker.lam(ty, outer);
-        define(&mut maker, "T.around", around);
-        let expected: String = (["T.outer", "T.around"].iter())
-            .map(|name| format!("`{name}` does not have the form that the theory requires\n"))
-            .collect();
-        let expected = if is_good { String::new() } else { expected };
-        assert_eq!(reasons(&manifest, &maker.finish()), expected, "{what}");
+        let mut node = Fix { ty: arrow, body: identity, argument: 0 }.node();
+        if !valid {
+            node.payload = Box::default();
+        }
+        let inner = maker.ext(node);
+        let call = maker.builder.expr(Expr::App(inner, variable)).unwrap();
+        let body = maker.lam(ty, call);
+        let value = maker.ext(Fix { ty: arrow, body, argument: 0 }.node());
+        let head = Head { name: maker.name("T.outer"), level_params: Box::default(), ty: arrow };
+        let constant = Constant { head, value, is_opaque: false, constraints: Vec::new() };
+        let decl = constant.decl(&mut maker.builder).unwrap();
+        maker.declare(decl);
+        let findings = reasons(&manifest, &maker.finish());
+        assert_eq!(findings.is_empty(), valid, "{findings}");
+        if !valid {
+            assert!(findings.contains("`T.outer` does not have the form"), "{findings}");
+        }
+    }
+}
+
+/// T (A B : Set) has a constructor of type A -> T A B -> T A B.
+/// A constructor's parameters and the arguments of each occurrence of T
+/// have to agree even when their de Bruijn indices differ.
+#[test]
+fn parameters_are_uniform_and_fields_cannot_be_indices() {
+    use llvtp_ir::BinderInfo::{Default, Implicit};
+    for manifest in [Manifest::rocq(), Manifest::agda()] {
+        for change in ["valid", "hidden", "arity", "swap", "field", "result", "recursive", "mode"] {
+            let mut m = Maker::new(&manifest);
+            let set = m.set();
+            let b = m.arrow(set, set);
+            let arity = if change == "arity" { b } else { m.arrow(set, b) };
+            let mut block = m.numbers();
+            let mut mode = if manifest.theory == "agda" { Implicit } else { Default };
+            if change == "mode" {
+                mode = if mode == Default { Implicit } else { Default };
+            }
+            let ty = &mut block.types[0];
+            ty.head.ty = arity;
+            ty.num_params = 2;
+            ty.is_rec = change != "recursive";
+            ty.ctors = Box::new([ty.ctors[1]]);
+            let mut ctor = block.ctors[1].clone();
+            ctor.index = 0;
+            ctor.num_fields = 2;
+            ctor.num_params = 2;
+            let data = m.constant("T.N");
+            let mut applied = |left, right| {
+                let (l, r) = (m.var(left), m.var(right));
+                let first = m.builder.expr(Expr::App(data, l)).unwrap();
+                m.builder.expr(Expr::App(first, r)).unwrap()
+            };
+            let field = match change {
+                "swap" => applied(1, 2),
+                "field" => applied(2, 0),
+                _ => applied(2, 1),
+            };
+            let result = if change == "result" { applied(2, 3) } else { applied(3, 2) };
+            let tail = m.arrow(field, result);
+            let a = m.var(1);
+            let mut body = m.arrow(a, tail);
+            for _ in 0..2 {
+                let pi = Expr::Pi { name: NameId::ANONYMOUS, info: mode, ty: set, body };
+                body = m.builder.expr(pi).unwrap();
+            }
+            ctor.head.ty = body;
+            block.ctors = Box::new([ctor]);
+            if change == "hidden" {
+                ty.head.ty = m
+                    .builder
+                    .expr(Expr::Pi { name: NameId::ANONYMOUS, info: Implicit, ty: set, body: b })
+                    .unwrap();
+            }
+            m.declare(Decl::Inductive(Box::new(block)));
+            let result = reasons(&manifest, &m.finish());
+            assert_eq!(result.is_empty(), change == "valid", "{change}: {result}");
+        }
     }
 }

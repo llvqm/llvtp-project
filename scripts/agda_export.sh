@@ -6,7 +6,16 @@
 # file, such as `transport`. The output does not contain the source.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-prefix=${AGDA_PREFIX:-$HOME/.local/share/llvtp/agda-2.9.0}
+prefix=$(cd "${AGDA_PREFIX:-$HOME/.local/share/llvtp/agda-2.9.0}" && pwd -P)
+version=$("$prefix/bin/agda" --numeric-version)
+if [[ $version != 2.9.0 ]]; then
+    echo "Agda 2.9.0 required, found $version" >&2
+    exit 1
+fi
+if [[ ! -f "$prefix/share/$version/lib/prim/Agda/Primitive.agda" ]]; then
+    echo "Agda data files are missing in $prefix/share" >&2
+    exit 1
+fi
 output=$1
 source=$2
 shift 2
@@ -28,10 +37,10 @@ open import Agda.Builtin.Unit
 import LlvtpExport
 import $library
 _ : ⊤
-_ = LlvtpExport.export "$("$prefix/bin/agda" --numeric-version)" ($names[])
+_ = LlvtpExport.export "$version" (${names}[])
 EOF
 if ! (cd "$work" && env -i HOME="$work/home" AGDA_DIR="$work/home" PATH=/usr/bin:/bin \
-    Agda_datadir="$prefix/share" "$prefix/bin/agda" --no-libraries LlvtpRun.agda) \
+    Agda_datadir="$prefix/share" "$prefix/bin/agda" --no-libraries --no-default-libraries LlvtpRun.agda) \
     >"$work/messages"; then
     grep -v '^llvtp:' "$work/messages" >&2
     exit 1

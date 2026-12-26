@@ -1,16 +1,17 @@
 //! Reads what the exporter in `agda/` writes, and writes modules as Agda source.
 //!
-//! This is an experiment with a small part of Agda, see docs/agda-profile.md. What it
-//! does not cover is an error on both ways, never left out.
+//! The supported subset of Agda is defined in docs/agda-profile.md.
+//! Unsupported constructs are reported on both paths.
 #![forbid(unsafe_code)]
 
 mod emit;
 mod import;
 mod names;
+mod visibility;
 
 pub use emit::Emitter;
 pub use import::import;
-pub use llvtp_source::{EmitError, EmitSource, ImportError, Source};
+pub use llvtp_source::{EmitError, EmitSource, ImportError, ImportErrorKind, Source};
 
 /// The exporter, which is itself a module of Agda.
 pub const EXPORTER: &str = include_str!("../../../agda/LlvtpExport.agda");

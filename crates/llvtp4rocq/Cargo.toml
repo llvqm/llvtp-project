@@ -1,6 +1,6 @@
 [package]
 name = "llvtp4rocq"
-description = "Draft of a Rocq export reader and a writer of Rocq source for the LLVTP IR"
+description = "Rocq export reader and writer of Rocq source for the LLVTP IR"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

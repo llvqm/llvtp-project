@@ -58,7 +58,6 @@ type state = {
   ids : (string * string, int) Hashtbl.t;  (* by kind of identifier and content *)
   counts : (string, int) Hashtbl.t;
   universes : (string list, Univ.Level.t list) Hashtbl.t;  (* of what was written *)
-  recursive : (string list, unit) Hashtbl.t;  (* constants with a `fix`, also indirectly *)
   mutable pending : global list;  (* what is being written, to notice cycles *)
   mutable declarations : int;
 }
@@ -155,15 +154,6 @@ let rec levels state found term =
     Constr.fold (levels state) (of_global found (inductive_parts mind)) term
   | _ -> Constr.fold (levels state) found term
 
-(* Whether a term has a `fix` or uses a constant that does. *)
-let rec is_recursive state found term =
-  found
-  || (match kind term with
-      | Fix _ -> true
-      | Const (c, _) -> Hashtbl.mem state.recursive (constant_parts c)
-      | _ -> false)
-  || Constr.fold (is_recursive state) false term
-
 let own_levels state parts terms =
   let found = List.rev (List.fold_left (levels state) [] terms) in
   let owner level = fst (last (level_parts level)) in
@@ -222,9 +212,6 @@ let rec term state t =
   | LetIn _ -> refuse "local definitions are not supported"
   | Fix (([| argument |], 0), ([| binder |], [| ty |], [| body |])) ->
     relevant binder.Context.binder_relevance;
-    (* Rocq 9.3.0 can accept wrong ones of these, see docs/rocq-profile.md. *)
-    if List.exists (is_recursive state false) [ ty; body ] then
-      refuse "a fixpoint that uses another one is not supported";
     let ty = term state ty in
     let body = term state body in
     node
@@ -328,7 +315,6 @@ and constant state parts body =
   require_all state body.const_type;
   require_all state value;
   let own, found = own_levels state parts [ body.const_type; value ] in
-  let original = value in
   let ty = term state body.const_type in
   let value = term state value in
   let constraints = constraints state found in
@@ -338,8 +324,6 @@ and constant state parts body =
     (Printf.sprintf
        {|{"def":{"name":%d,"universes":%s,"constraints":[%s],"type":%d,"value":%d,"opaque":%b}}|}
        name (ints universes) (String.concat "," constraints) ty value is_opaque);
-  if List.exists (is_recursive state false) [ body.const_type; original ] then
-    Hashtbl.add state.recursive parts ();
   Hashtbl.add state.universes parts own
 
 (* How the universes and Set are related, whether or not the declaration needs all of
@@ -389,11 +373,25 @@ and block state parts mind body =
     || (match kind term with Ind ((other, _), _) -> MutInd.CanOrd.equal mind other | _ -> false)
     || Constr.fold mentions false term
   in
-  (* Plain data, for which there is nothing to believe about how it may be used. *)
+  (* A field may be a type parameter or a data type applied to parameters.
+     The audit checks the positions of the variables and the result of every
+     constructor, including non-recursive ones. *)
+  let rec arity params ty =
+    match kind ty with
+    | Prod (_, domain, result) when params > 0 ->
+      (match kind domain with Sort Sorts.Set -> arity (params - 1) result | _ -> false)
+    | Sort Sorts.Set -> params = 0
+    | _ -> false
+  in
+  let field ty =
+    match kind ty with
+    | Ind _ | Rel _ -> true
+    | App (head, args) -> isInd head && Array.for_all isRel args
+    | _ -> false
+  in
   let is_plain types =
-    body.mind_nparams = 0 && packet.mind_nrealargs = 0
-    && (match kind packet.mind_user_arity with Sort Sorts.Set -> true | _ -> false)
-    && List.for_all isInd types
+    packet.mind_nrealargs = 0 && arity body.mind_nparams packet.mind_user_arity
+    && List.for_all field types
   in
   Array.iteri
     (fun index (context, _) ->
@@ -470,7 +468,7 @@ let export library file ~opaque_access =
   if Environ.rewrite_rules_allowed env then refuse "rewrite rules are not supported";
   let state =
     { env; opaque_access; out = Buffer.create 65536; ids = Hashtbl.create 1000; counts = Hashtbl.create 3;
-      universes = Hashtbl.create 100; recursive = Hashtbl.create 100; pending = [];
+      universes = Hashtbl.create 100; pending = [];
       declarations = 0 }
   in
   (* Number 0 is the empty name and the universe of Prop. *)
@@ -478,7 +476,7 @@ let export library file ~opaque_access =
     [ ("in", 1); ("il", 1); ("ie", 0) ];
   line state
     (Printf.sprintf
-       {|{"meta":{"format":{"name":"rocq-export","version":"0.1"},"rocq":{"version":"%s","vo":%ld}}}|}
+       {|{"meta":{"format":{"name":"rocq-export","version":"1.0"},"rocq":{"version":"%s","vo":%ld}}}|}
        Coq_config.version Coq_config.vo_version);
   let modpath = ModPath.MPfile path in
   let fields =

@@ -2,9 +2,10 @@ use std::collections::HashMap;
 
 use llvtp_ir::{BinderInfo, Decl, Expr, ExprId, Head, InductiveBlock, Module, ModuleDigests};
 use llvtp_source::{Draft, EmitError, EmitSource, Source, Text, cannot};
-use llvtp_theory::agda::{self, Function, Node};
+use llvtp_theory::agda::{Function, Node};
 
 use crate::names::{AGDA, STANDARD, path};
+use crate::visibility::Visibility;
 
 type Result<T> = std::result::Result<T, EmitError>;
 
@@ -24,6 +25,7 @@ struct Known {
 pub struct Emitter {
     known: HashMap<String, Known>,
     draft: Draft,
+    visibility: Visibility,
 }
 
 impl Emitter {
@@ -75,6 +77,13 @@ impl Emitter {
                     return cannot("it does not have the form of the theory");
                 };
                 self.know(module, &function.head, short.into(), None)?;
+                if let [clause] = &*function.clauses
+                    && let Expr::Ext(id) = module.expr(*clause)
+                    && let Some(Node::Clause { patterns, body }) = Node::read(module.ext(id))
+                    && patterns.is_empty()
+                {
+                    self.visibility.aliases.insert(function.head.name, body);
+                }
                 self.function(module, &function, name, short)
             }
             _ => cannot(format!("{} declarations", decl.kind())),
@@ -88,12 +97,14 @@ impl Emitter {
         short: String,
         ctor: Option<(usize, usize)>,
     ) -> Result<()> {
-        let mut hidden = Vec::new();
-        for is_hidden in agda::hidden(module, head.ty) {
-            // Small files can have many long types.
-            self.draft.spend(1)?;
-            hidden.push(is_hidden);
-        }
+        let hidden =
+            self.visibility.arguments(head.ty, |id| module.expr(id)).map_err(
+                |error| match error {
+                    llvtp_ir::IrError::Limit { .. } => EmitError::Limit(error.to_string()),
+                    _ => EmitError::Unsupported(error.to_string()),
+                },
+            )?;
+        self.draft.spend(hidden.len())?;
         self.known.insert(path(module, head.name)?, Known { short, hidden, ctor });
         Ok(())
     }
@@ -104,18 +115,31 @@ impl Emitter {
 
     fn data(&mut self, module: &Module, block: &InductiveBlock, short: &str) -> Result<()> {
         let ty = &block.types[0];
-        if ty.num_params != 0 {
-            return cannot("data types with parameters are not supported yet");
+        if ty.num_indices != 0 {
+            return cannot("data types with indices");
         }
         let mut writer = self.writer(module);
-        writer.text.put(&format!("\ndata {short} : "))?;
-        writer.term(ty.head.ty)?;
+        writer.text.put(&format!("\ndata {short}"))?;
+        let mut result = ty.head.ty;
+        let mut domains = Vec::new();
+        for _ in 0..ty.num_params {
+            let (param, domain, rest) = writer.text.parameter(result)?;
+            writer.text.put(&format!(" ({param} : "))?;
+            writer.term(domain)?;
+            writer.text.put(")")?;
+            writer.text.bind([Some(param)]);
+            domains.push(domain);
+            result = rest;
+        }
+        writer.text.put(" : ")?;
+        writer.term(result)?;
         writer.text.put(" where\n")?;
         for ctor in &block.ctors {
             let full = path(module, ctor.head.name)?;
             let own = full.rsplit('.').next().unwrap_or_default();
             writer.text.put(&format!("  {own} : "))?;
-            writer.term(ctor.head.ty)?;
+            let body = writer.text.constructor_body(ctor, &domains, BinderInfo::Implicit)?;
+            writer.term(body)?;
             writer.text.put("\n")?;
         }
         Ok(())
@@ -143,10 +167,11 @@ impl Emitter {
 
 impl EmitSource for Emitter {
     fn module(&mut self, module: &Module, digests: &ModuleDigests) -> Result<()> {
+        self.visibility.aliases.clear();
         for id in module.decl_ids() {
             let decl = module.decl(id);
             let name = path(module, decl.name())?;
-            let in_decl = |error: EmitError| EmitError(format!("`{name}`: {}", error.0));
+            let in_decl = |error: EmitError| error.in_declaration(&name);
             self.decl(module, decl, &name).map_err(in_decl)?;
             self.draft.declared(name, digests.decl(id).semantic_closure);
         }
@@ -154,7 +179,7 @@ impl EmitSource for Emitter {
     }
 
     fn memory(&self) -> u64 {
-        self.draft.memory() + 200 * self.known.len() as u64
+        self.draft.memory() + 200 * self.known.len() as u64 + self.visibility.memory()
     }
 
     fn finish(self: Box<Self>) -> Result<Source> {

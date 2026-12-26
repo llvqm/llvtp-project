@@ -81,6 +81,29 @@ pub struct Loaded {
     pub first: LinkedId,
 }
 
+impl Loaded {
+    /// For operations that translate a module using a particular profile.
+    /// Structural inspection and the audit can also read foreign modules.
+    pub fn require_theory(&self, manifest: &Manifest) -> Result<(), LoadError> {
+        let meta = self.module.meta();
+        if meta.theory != manifest.theory {
+            return Err(IrError::MixedTheories {
+                expected: manifest.theory.clone(),
+                found: meta.theory.clone(),
+            }
+            .into());
+        }
+        if manifest.revision(meta.theory_revision).is_none() {
+            return Err(IrError::UnsupportedVersion {
+                what: "theory revision",
+                found: meta.theory_revision.to_string(),
+            }
+            .into());
+        }
+        Ok(())
+    }
+}
+
 /// Modules in the order in which they are linked, one at a time.
 pub trait Modules {
     /// Reads the next module and links it to `library`, which must be the same
@@ -175,7 +198,7 @@ pub(crate) fn import_whole(
         agda::THEORY => llvtp4agda::import(manifest, limits, input),
         theory => {
             let message = format!("exports of {theory} cannot be read as one module");
-            Err(llvtp_source::ImportError { line: 0, message })
+            Err(llvtp_source::ImportError { line: 0, kind: message.into() })
         }
     }
 }

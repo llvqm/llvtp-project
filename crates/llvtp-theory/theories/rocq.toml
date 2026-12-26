@@ -1,10 +1,7 @@
-# A draft of a profile for Rocq. This file is a subset of TOML; see
-# docs/theory-abi.md for the form and docs/rocq-profile.md for the content.
-#
-# Unlike lean4.toml, nothing here is fixed. It covers equality, plain data and simple
-# recursion. A profile that is meant to last will have another name.
+# Rocq revision 1. See docs/rocq-profile.md for the supported fragment.
+# Keep the meaning of this revision and the pins when adding releases.
 schema = 1
-theory = "rocq-draft"
+theory = "rocq"
 terms = ["bvar", "sort", "const", "app", "lam", "pi", "ext"]
 declarations = ["inductive", "ext"]
 conversion = ["beta", "delta", "iota", "eta"]
@@ -12,20 +9,20 @@ default_axioms = []
 
 [[revision]]
 number = 1
-rules = ["matching", "one fixpoint, none in another", "global universes"]
+rules = ["matching", "single-function fixpoints", "global universes", "uniform data parameters in Set"]
 
 # Rocq does not know the commit that it was built from. The number is that of its
 # compiled files, which is different for each release.
 [[release]]
 revision = 1
 producer = "rocq"
-version = "9.3.0"
-commit = "vo-90300"
+version = "9.3.1"
+commit = "vo-90301"
 
 # Rocq itself, by the three steps in docs/rocq-profile.md.
 [[checker]]
 id = "rocq"
-version = "9.3.0"
+version = "9.3.1"
 revisions = [1]
 gaps = []
 

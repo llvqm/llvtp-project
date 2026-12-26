@@ -1,4 +1,4 @@
-//! The extension nodes of the draft profile for Rocq.
+//! The extension nodes of the profile for Rocq.
 //!
 //! This is the one place that knows how they are laid out. What does not have
 //! exactly this form is refused, by the audit as well as by all that read them.
@@ -6,15 +6,14 @@
 use std::collections::HashSet;
 
 use llvtp_ir::{
-    Decl, Expr, ExprId, ExtChild, ExtDecl, ExtNode, Head, IrError, Level, LevelId, Module,
-    ModuleBuilder, NameId,
+    BinderInfo, Decl, Expr, ExprId, ExtChild, ExtDecl, ExtNode, Head, IrError, Level, LevelId,
+    Module, ModuleBuilder, NameId,
 };
 
 use crate::data::{self, Findings, is_known_form};
 
-/// The name of the theory. It is a draft: neither the layout of its nodes nor its
-/// revision numbers are fixed, and nothing that was made with it stays valid.
-pub const THEORY: &str = "rocq-draft";
+/// Stable theory name. The manifest assigns revisions and pins to releases.
+pub const THEORY: &str = "rocq";
 
 const TERM_MATCH: u32 = 1;
 const TERM_FIX: u32 = 2;
@@ -172,46 +171,10 @@ impl Constant {
     }
 }
 
-/// Which terms contain a `fix`, or a constant that does so in turn. `lasts` has the last
-/// declaration that each term mentions, counted from 1.
-fn recursive(module: &Module, lasts: &[usize]) -> Vec<bool> {
-    // In this order everything that a term needs comes before it: its parts do in the
-    // module, and the terms of a constant mention only what is before the constant.
-    let mut order: Vec<usize> = (0..lasts.len()).collect();
-    order.sort_by_key(|&at| lasts[at]);
-    let mut found = vec![false; lasts.len()];
-    let mut constants: Vec<Option<bool>> = vec![None; module.decls().len()];
-    for at in order {
-        let any = |parts: &[ExprId]| parts.iter().any(|part| found[part.index()]);
-        found[at] = match module.exprs()[at] {
-            Expr::BVar(_) | Expr::Sort(_) | Expr::NatLit(_) | Expr::StrLit(_) => false,
-            Expr::Const(name, _) => match module.declaring(name).map(|id| id.index()) {
-                // Of what is in another module, nothing is known here.
-                None => true,
-                Some(id) => *constants[id].get_or_insert_with(|| match &module.decls()[id] {
-                    // Those that are allowed have none.
-                    Decl::Inductive(_) => false,
-                    decl => any(&decl.roots()),
-                }),
-            },
-            Expr::App(left, right) => any(&[left, right]),
-            Expr::Lam { ty, body, .. } | Expr::Pi { ty, body, .. } => any(&[ty, body]),
-            Expr::Let { ty, value, body, .. } => any(&[ty, value, body]),
-            Expr::Proj { value, .. } => any(&[value]),
-            Expr::Ext(id) => {
-                let node = module.ext(id);
-                node.tag == TERM_FIX || node.children.iter().any(|child| found[child.expr.index()])
-            }
-        };
-    }
-    found
-}
-
 pub(crate) fn inspect(module: &Module) -> Findings {
     // The last declaration that a term mentions, counted from 1, and whether all
     // of its extension nodes can be read.
     let mut facts: Vec<(usize, bool)> = Vec::with_capacity(module.exprs().len());
-    let mut has_fix = false;
     for &expr in module.exprs() {
         let all = |parts: &[ExprId]| {
             (parts.iter().map(|part| facts[part.index()]))
@@ -229,34 +192,9 @@ pub(crate) fn inspect(module: &Module) -> Findings {
                 let parts: Vec<ExprId> = node.children.iter().map(|child| child.expr).collect();
                 let (last, fit) = all(&parts);
                 let is_fix = Fix::read(node).is_some();
-                has_fix |= is_fix;
                 (last, fit && (is_fix || Match::read(node).is_some()))
             }
         });
-    }
-    // Rocq 9.3.0 can accept a wrong `fix` if another one is in it, and it also finds
-    // those in the constants that are used there. See docs/rocq-profile.md.
-    if has_fix {
-        let lasts: Vec<usize> = facts.iter().map(|(last, _)| *last).collect();
-        let recursive = recursive(module, &lasts);
-        let mut nested = vec![false; facts.len()];
-        for (at, &expr) in module.exprs().iter().enumerate() {
-            // This goes up to the declarations.
-            nested[at] = match expr {
-                Expr::App(left, right) => nested[left.index()] || nested[right.index()],
-                Expr::Lam { ty, body, .. } | Expr::Pi { ty, body, .. } => {
-                    nested[ty.index()] || nested[body.index()]
-                }
-                Expr::Ext(id) => {
-                    let node = module.ext(id);
-                    let mut children = node.children.iter().map(|child| child.expr.index());
-                    let is_fix = node.tag == TERM_FIX;
-                    children.any(|child| nested[child] || is_fix && recursive[child])
-                }
-                _ => false,
-            };
-            facts[at].1 &= !nested[at];
-        }
     }
     let is_set = |id| match module.expr(id) {
         Expr::Sort(level) => {
@@ -264,7 +202,7 @@ pub(crate) fn inspect(module: &Module) -> Findings {
         }
         _ => false,
     };
-    let data = data::plain(module, is_set);
+    let data = data::plain(module, is_set, BinderInfo::Default);
     let fits = |number: usize, decl: &Decl| {
         let roots = decl.roots();
         let mut roots = roots.iter().map(|root| facts[root.index()]);

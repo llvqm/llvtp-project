@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::fmt::Write;
 
 use llvtp_ir::{
-    Decl, Expr, ExprId, ExtDecl, Head, InductiveBlock, Level, LevelId, LevelsId, Module,
-    ModuleDigests, NameId,
+    BinderInfo, Decl, Expr, ExprId, ExtDecl, Head, InductiveBlock, Level, LevelId, LevelsId,
+    Module, ModuleDigests, NameId,
 };
 use llvtp_source::{Draft, EmitError, EmitSource, Language, Source, Text, cannot};
 use llvtp_theory::rocq::{Constant, Fix, Match, Relation};
@@ -48,7 +48,7 @@ impl EmitSource for Emitter {
         for id in module.decl_ids() {
             let decl = module.decl(id);
             let name = ROCQ.path(module, decl.name())?;
-            let in_decl = |error: EmitError| EmitError(format!("`{name}`: {}", error.0));
+            let in_decl = |error: EmitError| error.in_declaration(&name);
             self.decl(module, decl, &name).map_err(in_decl)?;
             self.draft.declared(name, digests.decl(id).semantic_closure);
         }
@@ -114,11 +114,10 @@ impl Emitter {
         Ok(())
     }
 
-    /// Writes a type without parameters. Those with some are for Rocq's library only.
     fn data(&mut self, module: &Module, block: &InductiveBlock, name: &str) -> Result<()> {
         let ty = &block.types[0];
-        if (ty.num_params, ty.num_indices) != (0, 0) || !ty.head.level_params.is_empty() {
-            return cannot("inductive types with parameters are not supported yet");
+        if ty.num_indices != 0 || !ty.head.level_params.is_empty() {
+            return cannot("inductive types with indices or universes");
         }
         // While it is being declared, it has only its short name. No variable may have it.
         let (library, short) = name.rsplit_once('.').unwrap_or_default();
@@ -126,8 +125,20 @@ impl Emitter {
         let text = self.draft.text(module, &ROCQ);
         let mut writer = Writer { known: &self.known, constant: name, is_declared: false, text };
         // Rocq would declare more than this.
-        writer.text.put(&format!("\nUnset Elimination Schemes.\nInductive {short} : "))?;
-        writer.term(ty.head.ty)?;
+        writer.text.put(&format!("\nUnset Elimination Schemes.\nInductive {short}"))?;
+        let mut result = ty.head.ty;
+        let mut domains = Vec::new();
+        for _ in 0..ty.num_params {
+            let (param, domain, rest) = writer.text.parameter(result)?;
+            writer.text.put(&format!(" ({param} : "))?;
+            writer.term(domain)?;
+            writer.text.put(")")?;
+            writer.text.bind([Some(param)]);
+            domains.push(domain);
+            result = rest;
+        }
+        writer.text.put(" : ")?;
+        writer.term(result)?;
         writer.text.put(" :=")?;
         for ctor in &block.ctors {
             let full = ROCQ.path(module, ctor.head.name)?;
@@ -136,7 +147,8 @@ impl Emitter {
                 return cannot(format!("the constructor `{full}` is in another library"));
             };
             writer.text.put(&format!("\n  | {own} : "))?;
-            writer.term(ctor.head.ty)?;
+            let body = writer.text.constructor_body(ctor, &domains, BinderInfo::Default)?;
+            writer.term(body)?;
         }
         writer.text.put(".\n")
     }

@@ -416,13 +416,13 @@ fn proofs_are_checked() {
 }
 
 #[test]
-fn drafts_of_other_theories_have_to_be_asked_for() {
+fn other_theories_have_to_be_asked_for() {
     let shell = Shell::new();
     let transport = fixture("rocq/transport.ndjson");
-    let theory = "--theory rocq-draft";
+    let theory = "--theory rocq";
     shell.expect(0, &format!("import {theory} {transport} -o t.llvtp"));
     let (info, _) = shell.expect(0, &format!("info {theory} t.llvtp"));
-    assert!(info.contains("theory rocq-draft revision 1\nproducer rocq 9.3.0 vo-90300\n"));
+    assert!(info.contains("theory rocq revision 1\nproducer rocq 9.3.1 vo-90301\n"));
     let (source, _) = shell.expect(0, &format!("export {theory} t.llvtp"));
     assert!(source.contains("\nTheorem transport_refl@{u0 u1 | "), "{source}");
     let (same, _) = shell.expect(0, &format!("diff {theory} t.llvtp {transport}"));
@@ -433,20 +433,29 @@ fn drafts_of_other_theories_have_to_be_asked_for() {
     assert!(error.contains("has to be given"), "{error}");
     shell.expect(2, &format!("check {theory} t.llvtp --backend llvtp"));
     shell.expect(2, &format!("term type {transport} t.llvtp {theory}"));
-    shell.expect(2, "info --theory rocq t.llvtp");
+    shell.expect(2, "info --theory rocq-draft t.llvtp");
+    shell.expect(2, "info --theory agda-draft t.llvtp");
+
+    shell.expect(2, &format!("import {theory} {transport} --base t.llvtp -o b.llvtp"));
+    shell.expect(2, &format!("import {theory} {transport} --module-terms 1 -o b.llvtp"));
+    shell.expect(3, "export t.llvtp");
+    shell.expect(3, "import t.llvtp -o b.llvtp");
 
     // The same for Agda.
     let transport_agda = fixture("agda/transport.ndjson");
-    let agda = "--theory agda-draft";
+    let agda = "--theory agda";
     shell.expect(0, &format!("import {agda} {transport_agda} -o a.llvtp"));
     let (info, _) = shell.expect(0, &format!("info {agda} a.llvtp"));
-    assert!(info.contains("theory agda-draft revision 1\nproducer agda 2.9.0 v2.9.0\n"));
+    assert!(info.contains("theory agda revision 1\nproducer agda 2.9.0 v2.9.0\n"));
     let (source, _) = shell.expect(0, &format!("export {agda} a.llvtp"));
     assert!(source.contains("\ntransport {a} {b} A F x .(x) ("), "{source}");
     let (_, error) = shell.expect(3, &format!("check {agda} a.llvtp"));
     assert!(error.contains("has to be given"), "{error}");
     shell.expect(2, &format!("check {agda} a.llvtp --backend rocq"));
     shell.expect(3, &format!("import {agda} {transport} -o l.llvtp"));
+    shell.expect(3, &format!("export {agda} t.llvtp -o keep.agda"));
+    assert!(!shell.path("keep.agda").exists());
+    shell.expect(3, &format!("import {theory} a.llvtp -o b.llvtp"));
     let (refused, _) = shell.expect(1, &format!("check {theory} a.llvtp --toolchain ."));
     assert!(refused.starts_with("refused\n"), "{refused}");
 
@@ -489,7 +498,7 @@ fn settings_of_others_do_not_reach_agda() {
         [(natural, 0, "accepted\n"), ("loop.ndjson".to_owned(), 1, "rejected\n")]
     {
         let output = Command::new(env!("CARGO_BIN_EXE_llvtp"))
-            .args(["check", "--theory", "agda-draft", "--toolchain"])
+            .args(["check", "--theory", "agda", "--toolchain"])
             .arg(&prefix)
             .arg(file)
             .current_dir(shell.dir.path())

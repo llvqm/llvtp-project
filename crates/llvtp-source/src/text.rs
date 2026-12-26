@@ -1,7 +1,9 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use llvtp_ir::{Digest, Expr, ExprId, Module, ModuleDigests, Name, NameId};
+use llvtp_ir::{
+    BinderInfo, Constructor, Digest, Expr, ExprId, Module, ModuleDigests, Name, NameId,
+};
 
 /// Limit of all work, about one for each byte that is written or compared. Shared terms
 /// are written each time, so that small modules can have a large source.
@@ -12,11 +14,24 @@ pub const MAX_DEPTH: usize = 1000;
 
 /// Something that cannot be written as source.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EmitError(pub String);
+pub enum EmitError {
+    Unsupported(String),
+    Limit(String),
+}
+
+impl EmitError {
+    pub fn in_declaration(self, name: &str) -> Self {
+        match self {
+            Self::Unsupported(why) => Self::Unsupported(format!("`{name}`: {why}")),
+            Self::Limit(why) => Self::Limit(format!("`{name}`: {why}")),
+        }
+    }
+}
 
 impl fmt::Display for EmitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "cannot be written as source: {}", self.0)
+        let (Self::Unsupported(why) | Self::Limit(why)) = self;
+        write!(f, "cannot be written as source: {why}")
     }
 }
 
@@ -25,7 +40,7 @@ impl std::error::Error for EmitError {}
 type Result<T> = std::result::Result<T, EmitError>;
 
 pub fn cannot<T>(why: impl Into<String>) -> Result<T> {
-    Err(EmitError(why.into()))
+    Err(EmitError::Unsupported(why.into()))
 }
 
 /// Modules as one file of source.
@@ -93,7 +108,7 @@ impl Language {
                 Name::Num(..) => return cannot("a name with a number"),
             };
             if parts.len() > MAX_DEPTH {
-                return cannot("a name has too many parts");
+                return Err(EmitError::Limit("a name has too many parts".into()));
             }
         }
         parts.reverse();
@@ -103,7 +118,7 @@ impl Language {
 
 fn spend(all: &mut usize, work: usize) -> Result<()> {
     *all = all.saturating_add(work);
-    if *all > MAX_WORK { cannot("it is too large") } else { Ok(()) }
+    if *all > MAX_WORK { Err(EmitError::Limit("it is too large".into())) } else { Ok(()) }
 }
 
 /// A source file that is not finished.
@@ -219,7 +234,7 @@ impl Text<'_> {
     /// Has to be called before each part of a term and [`leave`](Self::leave) after it.
     pub fn enter(&mut self) -> Result<()> {
         if self.depth == MAX_DEPTH {
-            return cannot("terms are nested too deeply");
+            return Err(EmitError::Limit("terms are nested too deeply".into()));
         }
         self.depth += 1;
         Ok(())
@@ -274,6 +289,41 @@ impl Text<'_> {
             number += 1;
         }
         Ok(candidate)
+    }
+
+    /// The name, domain and remaining type of a data parameter.
+    pub fn parameter(&mut self, id: ExprId) -> Result<(String, ExprId, ExprId)> {
+        let Expr::Pi { name, info: BinderInfo::Default, ty, body } = self.module.expr(id) else {
+            return cannot("a data parameter must be an explicit binder");
+        };
+        let base = self.stored_name(name)?.unwrap_or("A").to_owned();
+        self.language.check(&base)?;
+        Ok((self.fresh(&base)?, ty, body))
+    }
+
+    /// The source binds the parameters once on the type. Only remove them
+    /// from a constructor after comparing each one with that binder.
+    pub fn constructor_body(
+        &mut self,
+        ctor: &Constructor,
+        domains: &[ExprId],
+        mode: BinderInfo,
+    ) -> Result<ExprId> {
+        if domains.len() != ctor.num_params as usize {
+            return cannot("a constructor has the wrong number of parameters");
+        }
+        let mut id = ctor.head.ty;
+        self.spend(domains.len())?;
+        for &domain in domains {
+            let Expr::Pi { ty, body, info, .. } = self.module.expr(id) else {
+                return cannot("a constructor is missing a parameter");
+            };
+            if ty != domain || info != mode {
+                return cannot("the parameters of a constructor differ from those of its type");
+            }
+            id = body;
+        }
+        Ok(id)
     }
 
     /// The head of an application and its arguments.

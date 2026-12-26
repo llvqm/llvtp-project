@@ -97,8 +97,8 @@ pub struct Manifest {
 }
 
 const LEAN4: &str = include_str!("../theories/lean4.toml");
-const AGDA_DRAFT: &str = include_str!("../theories/agda-draft.toml");
-const ROCQ_DRAFT: &str = include_str!("../theories/rocq-draft.toml");
+const AGDA: &str = include_str!("../theories/agda.toml");
+const ROCQ: &str = include_str!("../theories/rocq.toml");
 
 impl Manifest {
     /// The built-in Lean 4 profile.
@@ -106,22 +106,22 @@ impl Manifest {
         Self::parse(LEAN4).expect("the built-in manifest is covered by tests")
     }
 
-    /// The built-in draft of a profile for Rocq, see [`crate::rocq`].
-    pub fn rocq_draft() -> Self {
-        Self::parse(ROCQ_DRAFT).expect("the built-in manifest is covered by tests")
+    /// The built-in profile for Rocq, see [`crate::rocq`].
+    pub fn rocq() -> Self {
+        Self::parse(ROCQ).expect("the built-in manifest is covered by tests")
     }
 
-    /// The built-in draft of a profile for Agda, see [`crate::agda`].
-    pub fn agda_draft() -> Self {
-        Self::parse(AGDA_DRAFT).expect("the built-in manifest is covered by tests")
+    /// The built-in profile for Agda, see [`crate::agda`].
+    pub fn agda() -> Self {
+        Self::parse(AGDA).expect("the built-in manifest is covered by tests")
     }
 
     /// The built-in profile of this name.
     pub fn builtin(theory: &str) -> Option<Self> {
         match theory {
             "lean4" => Some(Self::lean4()),
-            rocq::THEORY => Some(Self::rocq_draft()),
-            agda::THEORY => Some(Self::agda_draft()),
+            rocq::THEORY => Some(Self::rocq()),
+            agda::THEORY => Some(Self::agda()),
             _ => None,
         }
     }

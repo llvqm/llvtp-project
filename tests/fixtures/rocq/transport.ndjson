@@ -1,4 +1,4 @@
-{"meta":{"format":{"name":"rocq-export","version":"0.1"},"rocq":{"version":"9.3.0","vo":90300}}}
+{"meta":{"format":{"name":"rocq-export","version":"1.0"},"rocq":{"version":"9.3.1","vo":90301}}}
 {"in":1,"str":{"pre":0,"str":"A"}}
 {"in":2,"str":{"pre":0,"str":"Corelib"}}
 {"in":3,"str":{"pre":2,"str":"Init"}}

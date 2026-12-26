@@ -1,4 +1,4 @@
-//! Proofs from Rocq. Those tests that need Rocq 9.3.0 do nothing if it is not there,
+//! Proofs from Rocq. Those tests that need Rocq 9.3.1 do nothing if it is not there,
 //! unless `LLVTP_REQUIRE_ROCQ` is set. `ROCQ_PREFIX` says where it is.
 
 use std::path::{Path, PathBuf};
@@ -21,6 +21,12 @@ const TRANSPORT: &str = include_str!("../../../tests/fixtures/rocq/transport.ndj
 const NATURAL: &str = include_str!("../../../tests/fixtures/rocq/natural.ndjson");
 const TIMEOUT: Duration = Duration::from_secs(120);
 
+fn prefix() -> PathBuf {
+    std::env::var_os("ROCQ_PREFIX")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".opam/llvtp-rocq-9.3.1"))
+}
+
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
 }
@@ -29,9 +35,7 @@ fn root() -> PathBuf {
 fn rocq() -> Option<&'static Rocq> {
     static ROCQ: OnceLock<Option<Rocq>> = OnceLock::new();
     let start = || {
-        let prefix = std::env::var_os("ROCQ_PREFIX").map(PathBuf::from).unwrap_or_else(|| {
-            std::env::home_dir().unwrap_or_default().join(".opam/llvtp-rocq-9.3.0")
-        });
+        let prefix = prefix();
         if !prefix.join("bin/rocq").exists() && std::env::var_os("LLVTP_REQUIRE_ROCQ").is_none() {
             eprintln!("NOT RUN: {} has no Rocq", prefix.display());
             return None;
@@ -44,7 +48,7 @@ fn rocq() -> Option<&'static Rocq> {
 }
 
 fn load(text: &str) -> Environment {
-    let mut environment = Environment::new(Manifest::rocq_draft(), LoadOptions::default());
+    let mut environment = Environment::new(Manifest::rocq(), LoadOptions::default());
     environment.load_prover_export(text.as_bytes()).unwrap();
     environment
 }
@@ -65,23 +69,26 @@ fn check(environment: &Environment, backend: &dyn Backend) -> Report {
 
 /// Exports a source file with the script for users.
 fn export(name: &str, text: &str) -> Result<String, String> {
-    static NUMBER: AtomicUsize = AtomicUsize::new(0);
-    let number = NUMBER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("llvtp-rocq-{}-{number}", std::process::id()));
-    std::fs::create_dir(&dir).unwrap();
+    let temp = llvtp4lean::TempDir::new().unwrap();
+    let dir = temp.path().canonicalize().unwrap();
     let [source, output] = [format!("{name}.v"), "out.ndjson".into()].map(|file| dir.join(file));
     std::fs::write(&source, text).unwrap();
     let mut command = Command::new(root().join("scripts/rocq_export.sh"));
+    // Exercise a relative prefix from outside the project. The script changes
+    // directories to run the prover and must keep the same installation.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(prefix().canonicalize().unwrap(), dir.join("tools")).unwrap();
+        command.current_dir(&dir).env("ROCQ_PREFIX", "./tools");
+    }
     let ran = command.arg(&output).arg(&source).output().unwrap();
-    let result = if ran.status.success() {
+    if ran.status.success() {
         Ok(std::fs::read_to_string(&output).unwrap())
     } else {
         assert!(!output.exists());
         let words = String::from_utf8_lossy(&ran.stderr).into_owned();
         Err(words.split_whitespace().collect::<Vec<_>>().join(" "))
-    };
-    std::fs::remove_dir_all(&dir).unwrap();
-    result
+    }
 }
 
 /// The goal: what Rocq made is stored, and Rocq accepts it again with nothing else.
@@ -100,6 +107,40 @@ fn addition_survives_the_round_trip() {
     survives("Natural", original, NATURAL);
 }
 
+#[test]
+fn lists_survive_the_round_trip() {
+    let original = include_str!("../../../tests/fixtures/rocq/Lists.v");
+    let fixture = include_str!("../../../tests/fixtures/rocq/lists.ndjson");
+    survives("Lists", original, fixture);
+}
+
+/// Constructors keep the two parameters in order, including in a field
+/// of an earlier type. A function can still swap them in its result.
+#[test]
+fn two_parameters_survive_rechecking() {
+    let Some(rocq) = rocq() else { return };
+    let text = "
+Inductive Pair (A B : Set) : Set :=
+| pair : A -> B -> Pair A B.
+
+Inductive Pairs (A B : Set) : Set :=
+| empty : Pairs A B
+| more : Pair A B -> Pairs A B -> Pairs A B.
+
+Definition swap (A B : Set) (p : Pair A B) : Pair B A :=
+  match p with pair _ _ a b => pair B A b a end.
+
+Fixpoint flip (A B : Set) (xs : Pairs A B) : Pairs B A :=
+  match xs with
+  | empty _ _ => empty B A
+  | more _ _ x rest => more B A (swap A B x) (flip A B rest)
+  end.
+";
+    let environment = load(&export("Pairing", text).unwrap());
+    let report = check(&environment, rocq);
+    assert_eq!(report.outcome, Outcome::Accepted, "{:?}", report.diagnostics);
+}
+
 /// Returns the export of the source that was made from what is stored.
 fn survives(name: &str, original: &str, fixture: &str) -> Option<String> {
     let rocq = rocq()?;
@@ -109,7 +150,7 @@ fn survives(name: &str, original: &str, fixture: &str) -> Option<String> {
     // Only the container goes on.
     let mut stored = Vec::new();
     load(&exported).write_containers(&mut stored).unwrap();
-    let mut environment = Environment::new(Manifest::rocq_draft(), LoadOptions::default());
+    let mut environment = Environment::new(Manifest::rocq(), LoadOptions::default());
     environment.load_containers(&stored[..]).unwrap();
     let report = check(&environment, rocq);
     assert_eq!(report.outcome, Outcome::Accepted, "{:?}", report.diagnostics);
@@ -235,18 +276,6 @@ fn everything_else_is_refused() {
             "mutual fixpoints",
         ),
         ("CoFixpoint f (A : Prop) : A := f A.", "ill-formed"),
-        // One `fix` in another, itself or in what the constants stand for.
-        (
-            "Fixpoint f (n : nat) := match n with O => O | S m =>
-               (fix g (k : nat) := match k with O => O | S k => g k end) (f m) end.",
-            "a fixpoint that uses another one",
-        ),
-        (
-            "Fixpoint f (n m : nat) := match n with O => m | S n => S (f n m) end.
-             Definition g (n : nat) := f n n.
-             Fixpoint h (n : nat) := match n with O => O | S n => g (h n) end.",
-            "a fixpoint that uses another one",
-        ),
         ("Axiom a : forall A : Type, A.", "T.a is an axiom"),
         ("Definition f (A : Type) (x : A) : A := let y := x in y.", "local definitions"),
         ("Definition f (A : Type) (x : A) : A := (x : A).", "casts"),
@@ -340,7 +369,7 @@ impl Backend for Fake {
         "rocq"
     }
     fn version(&self) -> &str {
-        "9.3.0"
+        "9.3.1"
     }
     fn capabilities(&self) -> Capabilities {
         Capabilities::default()
@@ -392,31 +421,27 @@ fn the_audit_comes_first() {
     assert_eq!(CALLS.load(Ordering::Relaxed), 1);
 }
 
-/// Rocq 9.3.0 has a mistake in how it checks one `fix` in another. So a module with
-/// these never gets there, even if it is not from LLVTP's exporter.
+/// Both a local fixpoint and a call to another recursive definition used to
+/// be ruled out by the profile for Rocq 9.3.0.
 #[test]
-fn a_fix_in_a_fix_is_refused() {
-    static CALLS: AtomicUsize = AtomicUsize::new(0);
-    assert_eq!(check(&load(NATURAL), &Fake(&CALLS)).outcome, Outcome::Accepted);
-    assert_eq!(CALLS.load(Ordering::Relaxed), 1);
-    // Another `fix` is there directly.
-    let direct = change_in(
-        NATURAL,
-        r#"[{"binders":0,"body":5},{"binders":1,"body":41}]"#,
-        r#"[{"binders":0,"body":27},{"binders":1,"body":41}]"#,
-    );
-    // Here it is in `N_ind`, which the proof uses. This one is even right.
-    let last = r#"{"in":26,"str":{"pre":1,"str":"add_zero"}}"#;
-    let fix = r#"{"ie":99,"fix":{"type":82,"body":{"binders":1,"body":98},"struct":0}}"#;
-    let indirect = change_in(NATURAL, last, &format!("{fix}\n{last}"));
-    let indirect = change_in(&indirect, r#""type":82,"value":98"#, r#""type":82,"value":99"#);
-    for (text, name) in [(direct, "Natural.add"), (indirect, "Natural.add_zero")] {
-        let report = check(&load(&text), &Fake(&CALLS));
-        assert_eq!(report.outcome, Outcome::Refused);
-        let expected = format!("`{name}` does not have the form that the theory requires");
-        assert!(report.diagnostics.contains(&expected), "{:?}", report.diagnostics);
-    }
-    assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+fn nested_fixpoints_survive_rechecking() {
+    let Some(rocq) = rocq() else { return };
+    let program = "
+Fixpoint add (n m : nat) {struct n} : nat :=
+  match n with O => m | S k => S (add k m) end.
+Fixpoint mul (n m : nat) {struct n} : nat :=
+  match n with O => O | S k => add m (mul k m) end.
+Fixpoint copy (n : nat) : nat :=
+  match n with O => O | S k =>
+    S ((fix inner (j : nat) := match j with O => O | S i => S (inner i) end) (copy k))
+  end.
+Theorem twice : mul (S (S O)) (S O) = copy (S (S O)).
+Proof. reflexivity. Qed.
+";
+    let export = export("Nested", program).unwrap();
+    let report = check(&load(&export), rocq);
+    assert_eq!(report.outcome, Outcome::Accepted, "{:?}", report.diagnostics);
+    assert!(report.certificate.is_some());
 }
 
 /// Only plain data can be declared.
@@ -425,7 +450,7 @@ fn other_types_are_refused() {
     static CALLS: AtomicUsize = AtomicUsize::new(0);
     let declare = |sort: &str, ctor: u32| {
         let lines = [
-            r#"{"meta":{"format":{"name":"rocq-export","version":"0.1"},"rocq":{"version":"9.3.0","vo":90300}}}"#,
+            r#"{"meta":{"format":{"name":"rocq-export","version":"1.0"},"rocq":{"version":"9.3.1","vo":90301}}}"#,
             r#"{"il":1,"succ":0}"#,
             sort,
             r#"{"in":1,"str":{"pre":0,"str":"T"}}"#,
@@ -470,7 +495,7 @@ fn other_types_are_refused() {
 fn declarations_of_lean_are_refused() {
     static CALLS: AtomicUsize = AtomicUsize::new(0);
     let limits = Limits::default();
-    let import = llvtp4rocq::import(&Manifest::rocq_draft(), &limits, TRANSPORT.as_bytes());
+    let import = llvtp4rocq::import(&Manifest::rocq(), &limits, TRANSPORT.as_bytes());
     let mut builder = ModuleBuilder::new(limits);
     let name = builder.string("anything").unwrap();
     let name = builder.name(Name::Str(NameId::ANONYMOUS, name)).unwrap();
@@ -478,7 +503,7 @@ fn declarations_of_lean_are_refused() {
     let head = Head { name, level_params: Box::default(), ty };
     builder.add_decl(Decl::Axiom { head, is_unsafe: false }).unwrap();
     let module = builder.finish(import.unwrap().meta().clone());
-    let mut environment = Environment::new(Manifest::rocq_draft(), LoadOptions::default());
+    let mut environment = Environment::new(Manifest::rocq(), LoadOptions::default());
     environment.load_containers(&encode(&module)[..]).unwrap();
     let report = check(&environment, &Fake(&CALLS));
     assert_eq!(report.outcome, Outcome::Refused, "{:?}", report.diagnostics);

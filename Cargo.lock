@@ -75,7 +75,7 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "llvtp-adversary"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "llvtp-ir",
  "llvtp-kernel",
@@ -88,17 +88,18 @@ dependencies = [
 
 [[package]]
 name = "llvtp-capi"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "llvtp-ir",
  "llvtp-kernel",
+ "llvtp-source",
  "llvtp-theory",
  "llvtp4lean",
 ]
 
 [[package]]
 name = "llvtp-cli"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "llvtp-ir",
  "llvtp-kernel",
@@ -108,14 +109,14 @@ dependencies = [
 
 [[package]]
 name = "llvtp-ir"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "sha2",
 ]
 
 [[package]]
 name = "llvtp-kernel"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "llvtp-ir",
  "llvtp-lean4-checker",
@@ -129,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "llvtp-lean4-checker"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "llvtp-ir",
  "llvtp-theory",
@@ -138,7 +139,7 @@ dependencies = [
 
 [[package]]
 name = "llvtp-source"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "llvtp-ir",
  "serde",
@@ -147,14 +148,14 @@ dependencies = [
 
 [[package]]
 name = "llvtp-theory"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "llvtp-ir",
 ]
 
 [[package]]
 name = "llvtp4agda"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "llvtp-ir",
  "llvtp-source",
@@ -165,7 +166,7 @@ dependencies = [
 
 [[package]]
 name = "llvtp4lean"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "llvtp-ir",
  "llvtp-theory",
@@ -175,7 +176,7 @@ dependencies = [
 
 [[package]]
 name = "llvtp4rocq"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "llvtp-ir",
  "llvtp-source",

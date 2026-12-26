@@ -50,6 +50,16 @@ impl Rocq {
         };
         let (prefix, exporter) = (absolute(prefix)?, absolute(exporter)?);
         let mut rocq = Self { prefix, exporter, version: String::new() };
+        // An installation error must not look like an inconclusive proof check.
+        let plugin = rocq.exporter.join("src/llvtp_rocq_export");
+        if !rocq.exporter.join("META.llvtp-rocq-export").is_file()
+            || !(plugin.with_extension("cmxs").is_file() || plugin.with_extension("cma").is_file())
+        {
+            return Err(format!(
+                "missing Rocq exporter in {}. Run scripts/rocq_exporter.sh for this installation",
+                rocq.exporter.display()
+            ));
+        }
         for needed in [rocq.tool("rocq"), rocq.tool("rocqchk"), rocq.core()] {
             if !needed.exists() {
                 return Err(format!("{} does not exist", needed.display()));
@@ -59,7 +69,7 @@ impl Rocq {
         command.env_clear().arg("--print-version");
         let output = process::run(&mut command, Duration::from_secs(20))
             .map_err(|error| error.to_string())?;
-        // 9.3.0 5.5.2, where the second is the version of OCaml.
+        // 9.3.1 5.5.2, where the second is the version of OCaml.
         rocq.version = match (output.status.success(), output.stdout.split_whitespace().next()) {
             (true, Some(version)) => version.to_owned(),
             _ => return Err(format!("unexpected version: {}", output.text())),
@@ -133,7 +143,7 @@ impl Rocq {
             return Err(Verdict::Inconclusive(excerpt(&message)));
         }
         let file = File::open(runs.join(EXPORT)).map_err(failed)?;
-        compare(&Manifest::rocq_draft(), source, BufReader::new(file))
+        compare(&Manifest::rocq(), source, BufReader::new(file))
             .map_err(|message| Verdict::Inconclusive(excerpt(&message)))
     }
 }

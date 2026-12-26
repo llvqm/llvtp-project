@@ -1,4 +1,4 @@
-//! The extension nodes of the draft profile for Agda.
+//! The extension nodes of the profile for Agda.
 //!
 //! This is the one place that knows how they are laid out. What does not have
 //! exactly this form is refused, by the audit as well as by all that read them.
@@ -9,11 +9,11 @@ use llvtp_ir::{BinderInfo, Decl, Expr, ExprId, ExtChild, ExtDecl, ExtNode, Head,
 
 use crate::data::{self, Findings, MAX_STEPS, is_known_form};
 
-/// The name of the theory. It is a draft: neither the layout of its nodes nor its
-/// revision numbers are fixed, and nothing that was made with it stays valid.
-pub const THEORY: &str = "agda-draft";
+/// Stable theory name. The manifest assigns revisions and pins to releases.
+pub const THEORY: &str = "agda";
 
 const DECL_FUNCTION: u32 = 1;
+const PATTERN_CONSTRUCTOR: u32 = 7;
 
 /// What Agda has and the IR does not.
 ///
@@ -63,7 +63,7 @@ impl Node {
             (6, &[body], &[is_hidden @ (0 | 1)]) => {
                 Self::Lambda { is_hidden: is_hidden == 1, body }
             }
-            (7, [constructor, patterns @ ..], []) => {
+            (PATTERN_CONSTRUCTOR, [constructor, patterns @ ..], []) => {
                 Self::Constructor { constructor: *constructor, patterns: patterns.to_vec() }
             }
             (8, &[value], []) => Self::Dot(value),
@@ -83,7 +83,7 @@ impl Node {
             Self::Set(level) => (5, vec![level], vec![]),
             Self::Lambda { is_hidden, body } => (6, vec![body], vec![u8::from(is_hidden)]),
             Self::Constructor { constructor, patterns } => {
-                (7, [vec![constructor], patterns].concat(), vec![])
+                (PATTERN_CONSTRUCTOR, [vec![constructor], patterns].concat(), vec![])
             }
             Self::Dot(value) => (8, vec![value], vec![]),
             Self::Clause { patterns, body } => (9, [patterns, vec![body]].concat(), vec![]),
@@ -126,18 +126,6 @@ impl Function {
             payload: Box::default(),
         }))
     }
-}
-
-/// Which arguments of something with this type are hidden, as far as the type shows it.
-pub fn hidden(module: &Module, ty: ExprId) -> impl Iterator<Item = bool> + use<'_> {
-    let mut rest = ty;
-    std::iter::from_fn(move || match module.expr(rest) {
-        Expr::Pi { info, body, .. } => {
-            rest = body;
-            Some(info != BinderInfo::Default)
-        }
-        _ => None,
-    })
 }
 
 /// What a node of the IR can stand for.
@@ -203,21 +191,37 @@ fn binds_all(module: &Module, clause: ExprId, steps: &mut usize) -> bool {
         }
         (rest, count) = (body, count + 1);
     }
-    let Some(Node::Clause { patterns: mut open, .. }) = Node::of(module, rest) else {
-        return false;
-    };
+    // `kind` has already validated the tags, binders and payloads. Borrow one
+    // slice per nesting level. Copying a whole shared list at every visit could
+    // do much more work than the step limit, even before the first child.
+    let Expr::Ext(id) = module.expr(rest) else { return false };
+    let clause = module.ext(id);
+    let Some((_, patterns)) = clause.children.split_last() else { return false };
+    let mut open = vec![patterns];
     let mut bound = vec![false; count as usize];
-    while let Some(pattern) = open.pop() {
+    while let Some(children) = open.last_mut() {
+        let Some((child, tail)) = children.split_first() else {
+            open.pop();
+            continue;
+        };
+        *children = tail;
         if !step() {
             return false;
         }
-        if let Expr::BVar(index) = module.expr(pattern) {
-            match bound.get_mut(index as usize) {
+        match module.expr(child.expr) {
+            Expr::BVar(index) => match bound.get_mut(index as usize) {
                 Some(bound) if !*bound => *bound = true,
                 _ => return false,
+            },
+            Expr::Ext(id) => {
+                let pattern = module.ext(id);
+                // A constructor is followed by subpatterns. The child of a
+                // dot pattern is a term and binds no variable.
+                if pattern.tag == PATTERN_CONSTRUCTOR {
+                    open.push(&pattern.children[1..]);
+                }
             }
-        } else if let Some(Node::Constructor { patterns, .. }) = Node::of(module, pattern) {
-            open.extend(patterns);
+            _ => return false,
         }
     }
     bound.into_iter().all(|bound| bound)
@@ -246,7 +250,7 @@ pub(crate) fn inspect(module: &Module) -> Findings {
         _ => false,
     };
     let is_term = |id: ExprId| matches!(kinds[id.index()], Kind::Term | Kind::Variable);
-    let data = data::plain(module, is_set);
+    let data = data::plain(module, is_set, BinderInfo::Implicit);
     let mut steps = 0;
     let mut fits = |number: usize, decl: &Decl| match decl {
         Decl::Ext(ext) => Function::read(ext).is_some_and(|function| {

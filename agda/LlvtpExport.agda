@@ -72,20 +72,17 @@ isSafe (c ∷ cs) with primCharEquality c '\\'
 ... | true  = false
 ... | false = isSafe cs
 
--- Agda makes a function with such a name of a `with`. The number in it changes with
--- anything before it in the file, so that this is no name to store something under.
-startsWith : List Char → List Char → Bool
-startsWith []       _        = true
-startsWith (_ ∷ _)  []       = false
-startsWith (p ∷ ps) (c ∷ cs) with primCharEquality p c
-... | true  = startsWith ps cs
-... | false = false
+-- Agda names a generated helper with-<number>. Its number depends on what
+-- comes before it in the file. Ordinary names like with-default are stable.
+digits : List Char → Bool
+digits []       = true
+digits (c ∷ cs) = if primIsDigit c then digits cs else false
 
 isWith : List Char → Bool
 isWith [] = false
-isWith (c ∷ cs) with startsWith (primStringToList ".with-") (c ∷ cs)
-... | true  = true
-... | false = isWith cs
+isWith ('.' ∷ 'w' ∷ 'i' ∷ 't' ∷ 'h' ∷ '-' ∷ c ∷ cs) =
+  if digits (c ∷ cs) then true else isWith (c ∷ cs)
+isWith (_ ∷ cs) = isWith cs
 
 constant variable′ : String → Out
 constant s = if isSafe (primStringToList s) then str s else refuse "a name has a backslash"
@@ -191,24 +188,40 @@ constructors (c ∷ cs) = do
   ts ← constructors cs
   returnTC ((c , t) ∷ ts)
 
--- Data types other than the standard equality are plain: they are in the lowest universe
--- and their constructors take only values of such types. That they are is for the audit
--- to say, but what is certainly something else is refused here.
-isPlain : Term → Bool
-isPlain (pi (arg _ (def _ [])) (abs _ b)) = isPlain b
-isPlain (def _ [])                        = true
-isPlain _                                 = false
+-- A data parameter is explicit in the type and hidden in each constructor.
+-- The audit checks which variables are used and in which order.
+arity : Nat → Type → Bool
+arity zero    (agda-sort (lit zero)) = true
+arity (suc p) (pi (arg (arg-info visible _) (agda-sort (lit zero))) (abs _ t)) = arity p t
+arity _ _ = false
 
-arePlain : List (Σ Name (λ _ → Type)) → Bool
-arePlain []             = true
-arePlain ((_ , t) ∷ ts) = if isPlain t then arePlain ts else false
+variables : List (Arg Term) → Bool
+variables [] = true
+variables (arg _ (var _ []) ∷ xs) = variables xs
+variables _ = false
 
-plain : Name → Type → List (Σ Name (λ _ → Type)) → Out
-plain n (agda-sort (lit zero)) cs =
-  if arePlain cs then none else refuse "a constructor takes something else than plain data"
-plain n _ _ =
+fieldType : Term → Bool
+fieldType (var _ []) = true
+fieldType (def _ xs) = variables xs
+fieldType _          = false
+
+isPlain : Nat → Term → Bool
+isPlain (suc p) (pi (arg (arg-info hidden _) (agda-sort (lit zero))) (abs _ t)) = isPlain p t
+isPlain zero (pi (arg _ a) (abs _ b)) =
+  if fieldType a then isPlain zero b else false
+isPlain zero (def _ xs) = variables xs
+isPlain _    _          = false
+
+arePlain : Nat → List (Σ Name (λ _ → Type)) → Bool
+arePlain p []             = true
+arePlain p ((_ , t) ∷ ts) = if isPlain p t then arePlain p ts else false
+
+plain : Name → Nat → Type → List (Σ Name (λ _ → Type)) → Out
+plain n p t cs =
   if n == quote _≡_ then none else
-  refuse "data types with parameters, indices or in another universe than Set are not supported"
+  if arity p t then
+    (if arePlain p cs then none else refuse "a constructor takes something else than plain data")
+  else refuse "data types with indices, hidden parameters or in another universe than Set are not supported"
 
 definition : Name → Type → Definition → TC Out
 definition n t (function []) = returnTC (refuse "functions without clauses are not supported")
@@ -216,7 +229,7 @@ definition n t (function cs) =
   returnTC (str "{\"function\":{" ∙ named n t ∙ str ",\"clauses\":[" ∙ separated clause′ cs ∙ str "]}}")
 definition n t (data-type pars cs) = do
   ts ← constructors cs
-  returnTC (plain n t ts ∙ str "{\"data\":{" ∙ named n t ∙ str ",\"params\":" ∙ number pars ∙ str ",\"constructors\":[" ∙
+  returnTC (plain n pars t ts ∙ str "{\"data\":{" ∙ named n t ∙ str ",\"params\":" ∙ number pars ∙ str ",\"constructors\":[" ∙
             separated (λ { (c , t) → str "{" ∙ named c t ∙ str "}" }) ts ∙ str "]}}")
 definition n t (record-type _ _) = returnTC (refuse "records are not supported")
 definition n t (data-cons _ _)   = returnTC (refuse "it is a constructor")
@@ -288,7 +301,7 @@ macro
   -- version of Agda.
   export : String → List Name → Term → TC ⊤
   export version names hole = withReconstructed true do
-    print ((str "{\"meta\":{\"format\":{\"name\":\"agda-export\",\"version\":\"0.1\"},\"agda\":\"" ∙
+    print ((str "{\"meta\":{\"format\":{\"name\":\"agda-export\",\"version\":\"1.0\"},\"agda\":\"" ∙
             str version ∙ str "\"}}") [])
     done ← visitAll names []
     print ((str "{\"end\":{\"declarations\":" ∙ number (length done) ∙ str "}}") [])

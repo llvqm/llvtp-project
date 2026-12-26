@@ -2,22 +2,18 @@ use std::io::BufRead;
 
 use llvtp_ir::{
     BinderInfo, Constructor, Decl, Expr, ExprId, ExtChild, Head, InductiveBlock, InductiveType,
-    IrError, Level, LevelId, Limits, Meta, Module, ModuleBuilder, Name, NameId,
+    Level, LevelId, Limits, Meta, Module, ModuleBuilder, Name, NameId,
 };
-use llvtp_source::{ImportError, Lines, get, push};
+use llvtp_source::{ConstructorScan, ImportError, ImportErrorKind, Lines, get, push};
 use llvtp_theory::Manifest;
 use llvtp_theory::rocq::{Constant, Constraint, Fix, Match, Relation};
 
 use crate::ndjson::{self, Line, Scope};
 
 /// The only format that exists.
-const FORMAT: (&str, &str) = ("rocq-export", "0.1");
+const FORMAT: (&str, &str) = ("rocq-export", "1.0");
 
-type Result<T> = std::result::Result<T, String>;
-
-fn text(error: IrError) -> String {
-    error.to_string()
-}
+type Result<T> = std::result::Result<T, ImportErrorKind>;
 
 /// Reads an export as one module.
 pub fn import(
@@ -32,6 +28,7 @@ pub fn import(
         names: vec![NameId::ANONYMOUS],
         levels: vec![LevelId::ZERO],
         terms: Vec::new(),
+        scan: ConstructorScan::default(),
         declarations: 0,
         ended: false,
     };
@@ -48,6 +45,7 @@ struct Reader<'a> {
     names: Vec<NameId>,
     levels: Vec<LevelId>,
     terms: Vec<ExprId>,
+    scan: ConstructorScan,
     declarations: usize,
     ended: bool,
 }
@@ -122,8 +120,8 @@ impl Lines for Reader<'_> {
             self.meta = Some(self.meta(&meta)?);
         } else if let (Some(id), Some(node)) = (name_id, str) {
             let prefix = get(&self.names, node.pre, "name")?;
-            let string = self.builder.string(&node.str).map_err(text)?;
-            let name = self.builder.name(Name::Str(prefix, string)).map_err(text)?;
+            let string = self.builder.string(&node.str)?;
+            let name = self.builder.name(Name::Str(prefix, string))?;
             push(&mut self.names, id, name)?;
         } else if let Some(id) = level_id {
             let level = |id| get(&self.levels, id, "level");
@@ -133,20 +131,20 @@ impl Lines for Reader<'_> {
                 (_, _, Some(name)) => Level::Param(get(&self.names, name, "name")?),
                 _ => unreachable!("counted above"),
             };
-            let level = self.builder.level(level).map_err(text)?;
+            let level = self.builder.level(level)?;
             push(&mut self.levels, id, level)?;
         } else if let Some(id) = term_id {
             let term = if let Some(index) = bvar {
-                self.builder.expr(Expr::BVar(index)).map_err(text)?
+                self.builder.expr(Expr::BVar(index))?
             } else if let Some(level) = sort {
-                self.builder.expr(Expr::Sort(self.level(level)?)).map_err(text)?
+                self.builder.expr(Expr::Sort(self.level(level)?))?
             } else if let Some(ndjson::Const { name, us }) = constant {
                 let levels = us.iter().map(|&id| self.level(id)).collect::<Result<Vec<_>>>()?;
-                let levels = self.builder.levels(&levels).map_err(text)?;
-                self.builder.expr(Expr::Const(self.name(name)?, levels)).map_err(text)?
+                let levels = self.builder.levels(&levels)?;
+                self.builder.expr(Expr::Const(self.name(name)?, levels))?
             } else if let Some(ndjson::App { function, arg }) = app {
                 let app = Expr::App(self.term(function)?, self.term(arg)?);
-                self.builder.expr(app).map_err(text)?
+                self.builder.expr(app)?
             } else if let Some(ndjson::Match { ty, result, value, branches }) = matching {
                 let matching = Match {
                     ty: self.term(ty)?,
@@ -157,25 +155,23 @@ impl Lines for Reader<'_> {
                         .map(|branch| self.scope(branch))
                         .collect::<Result<_>>()?,
                 };
-                self.builder.ext(matching.node()).map_err(text)?
+                self.builder.ext(matching.node())?
             } else if let Some(ndjson::Fix { ty, body, argument }) = fix {
                 if body.binders != 1 {
                     return Err("a fixpoint has to have one variable for itself".into());
                 }
                 let fix = Fix { ty: self.term(ty)?, body: self.term(body.body)?, argument };
-                self.builder.ext(fix.node()).map_err(text)?
+                self.builder.ext(fix.node())?
             } else {
                 let is_lam = lam.is_some();
                 let node = lam.or(pi).expect("counted above");
                 let (name, ty) = (self.name(node.name)?, self.term(node.ty)?);
                 let (info, body) = (BinderInfo::Default, self.term(node.body)?);
-                self.builder
-                    .expr(if is_lam {
-                        Expr::Lam { name, info, ty, body }
-                    } else {
-                        Expr::Pi { name, info, ty, body }
-                    })
-                    .map_err(text)?
+                self.builder.expr(if is_lam {
+                    Expr::Lam { name, info, ty, body }
+                } else {
+                    Expr::Pi { name, info, ty, body }
+                })?
             };
             push(&mut self.terms, id, term)?;
         } else if let Some(def) = def {
@@ -214,7 +210,10 @@ impl Reader<'_> {
     fn meta(&self, meta: &ndjson::Meta) -> Result<Meta> {
         let format = (meta.format.name.as_str(), meta.format.version.as_str());
         if format != FORMAT {
-            return Err(format!("unknown format {} {}", format.0, format.1));
+            return Err(ImportErrorKind::UnsupportedFormat {
+                name: format.0.into(),
+                version: format.1.into(),
+            });
         }
         let (producer, version) = ("rocq", &meta.rocq.version);
         let commit = format!("vo-{}", meta.rocq.vo);
@@ -222,7 +221,7 @@ impl Reader<'_> {
         Ok(Meta {
             theory: self.manifest.theory.clone(),
             theory_revision: revision.ok_or_else(|| {
-                format!("no theory revision is defined for Rocq {version} ({commit})")
+                ImportErrorKind::UnknownProducer(format!("Rocq {version} ({commit})"))
             })?,
             producer_name: producer.into(),
             producer_version: version.clone(),
@@ -242,7 +241,7 @@ impl Reader<'_> {
             let relation = match relation.as_str() {
                 "<" => Relation::Less,
                 "<=" => Relation::LessOrEqual,
-                other => return Err(format!("unknown relation {other:?}")),
+                other => return Err(format!("unknown relation {other:?}").into()),
             };
             Ok(Constraint { left: self.level(*left)?, relation, right: self.level(*right)? })
         };
@@ -252,10 +251,10 @@ impl Reader<'_> {
             is_opaque: def.opaque,
             constraints: def.constraints.iter().map(constraint).collect::<Result<_>>()?,
         };
-        constant.decl(&mut self.builder).map_err(text)
+        constant.decl(&mut self.builder).map_err(Into::into)
     }
 
-    fn inductive(&self, inductive: &ndjson::Inductive) -> Result<Decl> {
+    fn inductive(&mut self, inductive: &ndjson::Inductive) -> Result<Decl> {
         let head = self.head(inductive.name, &inductive.universes, inductive.ty)?;
         let ctors = (0..)
             .zip(&inductive.constructors)
@@ -274,7 +273,11 @@ impl Reader<'_> {
             num_params: inductive.params,
             num_indices: inductive.indices,
             num_nested: 0,
-            is_rec: ctors.iter().any(|ctor| self.takes(ctor.head.ty, head.name)),
+            is_rec: self.scan.is_recursive(
+                &self.builder,
+                head.name,
+                ctors.iter().map(|c| c.head.ty),
+            )?,
             is_reflexive: false,
             is_unsafe: false,
             all: Box::default(),
@@ -288,21 +291,8 @@ impl Reader<'_> {
         })))
     }
 
-    /// Whether a constructor of this type takes values of the type with this name. For
-    /// arguments of other forms the audit refuses the type.
-    fn takes(&self, ty: ExprId, name: NameId) -> bool {
-        let mut rest = ty;
-        while let Expr::Pi { ty, body, .. } = self.builder.get(rest) {
-            if matches!(self.builder.get(ty), Expr::Const(other, _) if other == name) {
-                return true;
-            }
-            rest = body;
-        }
-        false
-    }
-
     fn declare(&mut self, decl: Decl) -> Result<()> {
-        self.builder.add_decl(decl).map_err(text)?;
+        self.builder.add_decl(decl)?;
         self.declarations += 1;
         Ok(())
     }

@@ -11,7 +11,7 @@ const TRANSPORT: &str = include_str!("../../../tests/fixtures/agda/transport.ndj
 const NATURAL: &str = include_str!("../../../tests/fixtures/agda/natural.ndjson");
 
 fn read(text: &str) -> Module {
-    import(&Manifest::agda_draft(), &Limits::default(), text.as_bytes()).unwrap()
+    import(&Manifest::agda(), &Limits::default(), text.as_bytes()).unwrap()
 }
 
 fn emit(module: &Module) -> Result<Source, EmitError> {
@@ -62,7 +62,7 @@ transport {a} {b} A F x .(x) (Agda.Builtin.Equality._≡_.refl) u = u
 #[test]
 fn containers_keep_everything() {
     let limits = Limits::default();
-    for text in [TRANSPORT, NATURAL] {
+    for text in [TRANSPORT, NATURAL, include_str!("../../../tests/fixtures/agda/lists.ndjson")] {
         let module = read(text);
         let bytes = encode_within(&module, &Library::new(), &limits).unwrap();
         let decoded = decode(&bytes, &limits).unwrap().module;
@@ -103,7 +103,7 @@ fn damaged_exports_are_errors() {
         (change(TRANSPORT, end, "{\"end\":{\"declarations\":4}}\n"), "declarations are missing"),
         (format!("{TRANSPORT}{end}"), "after the end"),
         (change(TRANSPORT, r#""agda":"2.9.0""#, r#""agda":"2.9.1""#), "no theory revision"),
-        (change(TRANSPORT, r#""version":"0.1""#, r#""version":"0.2""#), "unknown format"),
+        (change(TRANSPORT, r#""version":"1.0""#, r#""version":"0.1""#), "unknown format"),
         (TRANSPORT.split_once('\n').unwrap().1.to_owned(), "metadata"),
         (String::new(), "not complete"),
         (change(TRANSPORT, function, &format!(r#"{function}"more":1,"#)), "unknown field"),
@@ -124,7 +124,7 @@ fn damaged_exports_are_errors() {
         (change(NATURAL, "c Natural.N.suc v 1 k -v", "v 1 v 1 k -v"), "no constructor"),
     ];
     for (text, expected) in cases {
-        let error = import(&Manifest::agda_draft(), &Limits::default(), text.as_bytes());
+        let error = import(&Manifest::agda(), &Limits::default(), text.as_bytes());
         let error = error.unwrap_err().to_string();
         assert!(error.contains(expected), "{expected}: {error}");
     }
@@ -251,7 +251,7 @@ fn what_does_not_fit_is_not_written() {
         ),
         (change(TRANSPORT, r#""result":"v 0 ""#, r#""result":"v 6 ""#), "unbound variable"),
     ] {
-        let module = import(&Manifest::agda_draft(), &Limits::default(), text.as_bytes());
+        let module = import(&Manifest::agda(), &Limits::default(), text.as_bytes());
         let error = match module {
             Ok(module) => emit(&module).expect_err(expected).to_string(),
             Err(error) => error.to_string(),
