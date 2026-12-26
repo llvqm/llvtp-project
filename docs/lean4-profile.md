@@ -200,11 +200,16 @@ are running then go on until they are done.
 
 ## Names in messages
 
-Names can contain any character. In what `llvtp` prints about modules, characters that a
-terminal acts on or that cannot be seen are written like `\u{1b}`: control characters, and
-marks for the direction of text. Lines after the first of a message are indented. So a line
-that begins with `accepted` is always the answer of LLVTP. The messages of the
-[C interface](kernel-abi.md) are treated in the same way.
+Names can contain any character. In messages, `llvtp` writes characters such as a soft
+hyphen as `\u{ad}`, so `prop\u{ad}ext` can be distinguished from `propext`. This applies
+to control characters except tab, line and paragraph separators, the blank braille
+pattern, interlinear annotation controls and characters with the
+[`Default_Ignorable_Code_Point` property](https://www.unicode.org/Public/18.0.0/ucd/DerivedCoreProperties.txt).
+These include direction marks and variation selectors, even after emoji.
+
+Lines after the first of a message are indented. So a line that begins with `accepted`
+is always the answer of LLVTP. The messages of the [C interface](kernel-abi.md) are
+treated in the same way.
 
 Messages show only the end of a name with more than about 1000 characters. Exports,
 certificates and the list of axioms have it in full.

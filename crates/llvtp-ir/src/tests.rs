@@ -762,6 +762,35 @@ fn imports_must_name_the_right_declaration() {
 }
 
 #[test]
+fn the_list_limit_applies_to_the_names_actually_imported() {
+    let base = everything("x");
+    let mut library = Library::new();
+    let first = link(&mut library, &base).unwrap();
+    let key = *library.key(first.offset(base.name_index().find("Unit").unwrap()));
+    let exact = Limits { list_len: 2, ..Limits::default() };
+    let mut b = ModuleBuilder::new(exact.clone());
+    for path in ["Unit", "Unit.star", "Unit.rec"] {
+        let name = name(&mut b, path);
+        b.import(name, &key).unwrap();
+    }
+    let unit = constant(&mut b, "Unit");
+    let star = constant(&mut b, "Unit.star");
+    let ty = pi(&mut b, "x", unit, star);
+    axiom(&mut b, "useTwo", ty).unwrap();
+    let module = b.finish(meta());
+    assert_eq!(module.imports()[0].constants.len(), 2);
+    let small = Limits { list_len: 1, ..exact.clone() };
+    let error = IrError::Limit { what: "list length", limit: 1 };
+    let digests = digests(&module);
+    assert_eq!(library.link(&module, &digests, &small).unwrap_err(), error);
+    library.link(&module, &digests, &exact).unwrap();
+    assert_eq!(encode_within(&module, &library, &small).unwrap_err(), error);
+    let bytes = encode_within(&module, &library, &exact).unwrap();
+    assert_eq!(decode(&bytes, &small).unwrap_err(), error);
+    assert_eq!(decode(&bytes, &exact).unwrap().module, module);
+}
+
+#[test]
 fn imports_are_stored_in_canonical_form() {
     let base = base(false);
     let module = user(&base);
@@ -979,6 +1008,54 @@ fn sets_of_axioms_count_as_memory() {
     assert_eq!(error, IrError::Limit { what: "memory", limit: 4 << 20 });
 }
 
+#[test]
+fn joining_axiom_sets_alone_can_use_up_the_work_budget() {
+    let module = growing_sets(2000);
+    let limits = Limits { extra_work: 0, ..Limits::default() };
+    let digests = ModuleDigests::compute(&module, &limits).unwrap();
+    // The work before the first union fits.
+    crate::limits::work_within(digests.work, module.entries(), &limits).unwrap();
+    let mut library = Library::new();
+    let error = library.link(&module, &digests, &limits).unwrap_err();
+    assert!(matches!(error, IrError::Limit { what: "work", .. }), "{error}");
+    assert!(library.is_empty());
+    library.link(&module, &digests, &Limits::default()).unwrap();
+}
+
+#[test]
+fn sharing_equal_axiom_sets_keeps_later_work_predictable() {
+    let mut b = builder();
+    let prop = prop(&mut b);
+    axiom(&mut b, "A", prop).unwrap();
+    axiom(&mut b, "B", prop).unwrap();
+    let (left, right) = (constant(&mut b, "A"), constant(&mut b, "B"));
+    let mut define = |path: &str, ty, body| {
+        let head = head(&mut b, path, prop);
+        let all = Box::new([head.name]);
+        let name = NameId::ANONYMOUS;
+        let info = BinderInfo::Default;
+        let value = b.expr(Expr::Pi { name, info, ty, body }).unwrap();
+        let decl =
+            Decl::Definition { head, value, hints: Hints::Regular(1), safety: Safety::Safe, all };
+        (b.add_decl(decl).unwrap(), constant(&mut b, path))
+    };
+    let (x_id, x) = define("X", left, right);
+    let (y_id, y) = define("Y", right, left);
+    let (z_id, z) = define("Z", x, y);
+    // The work fits only if the last declaration sees X and Z as one set.
+    let (last, _) = define(&"T".repeat(1400), z, x);
+    let limits = Limits { extra_work: 161, ..Limits::default() };
+    let module = b.finish(Meta::default());
+    let digests = ModuleDigests::compute(&module, &limits).unwrap();
+    let mut library = Library::new();
+    let first = library.link(&module, &digests, &limits).unwrap();
+    let set = |id| library.axioms(first.offset(id));
+    assert_eq!(set(x_id), set(y_id));
+    assert!(!std::ptr::eq(set(x_id), set(y_id)));
+    assert!(std::ptr::eq(set(x_id), set(z_id)));
+    assert!(std::ptr::eq(set(x_id), set(last)));
+}
+
 /// Otherwise an environment could not be used after a large file was refused.
 #[test]
 fn rollback_gives_memory_back() {
@@ -1002,6 +1079,31 @@ fn rollback_gives_memory_back() {
 #[test]
 fn text_from_files_is_safe_to_show() {
     assert_eq!(printable("Nat.«é ∀»\tx"), "Nat.«é ∀»\tx");
+    assert_eq!(printable("e\u{301} \u{2800}x"), "e\u{301} \\u{2800}x");
+    assert_eq!(printable("❤\u{fe0f}"), r"❤\u{fe0f}");
+    for c in [
+        '\u{ad}',
+        '\u{34f}',
+        '\u{115f}',
+        '\u{1160}',
+        '\u{17b4}',
+        '\u{180e}',
+        '\u{200b}',
+        '\u{2800}',
+        '\u{3164}',
+        '\u{fe00}',
+        '\u{fe0f}',
+        '\u{ffa0}',
+        '\u{fff0}',
+        '\u{1bca0}',
+        '\u{1d17a}',
+        '\u{e0100}',
+        '\u{e01ef}',
+    ] {
+        let expected = format!("a{}b", c.escape_unicode());
+        assert_eq!(printable(&format!("a{c}b")), expected);
+        assert_eq!(printable(&expected), expected);
+    }
     assert_eq!(printable("a\u{1b}[2A\r\n\u{202e}b\u{85}"), r"a\u{1b}[2A\u{d}\u{a}\u{202e}b\u{85}");
     let lines = printable_lines("one\naccepted\r\n  two\n\nthree\n");
     assert_eq!(lines, "one\n  accepted\\u{d}\n  two\n\n  three");

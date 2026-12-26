@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::decl::Decl;
 use crate::digest::Digest;
 use crate::error::IrError;
-use crate::limits::within;
+use crate::limits::{Limits, within};
 use crate::term::{
     DeclId, Expr, ExprId, ExtId, ExtNode, ImportId, Level, LevelId, LevelsId, Name, NameId, StrId,
 };
@@ -41,6 +41,14 @@ pub struct Import {
     pub key: DeclKey,
     /// The declaration's constants that the module mentions, in table order.
     pub constants: Box<[NameId]>,
+}
+
+impl Import {
+    /// The builder groups constants by declaration and drops unused names.
+    /// Only the finished module has the list that a reader will see.
+    pub(crate) fn check_length(&self, limits: &Limits) -> Result<(), IrError> {
+        within("list length", self.constants.len() as u64, limits.list_len.into())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

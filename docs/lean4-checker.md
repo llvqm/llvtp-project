@@ -45,12 +45,17 @@ Reaching a limit makes a check inconclusive. It is never a rejection.
 |---|---|
 | time | `--timeout`; one operation on large numbers is not interrupted and can take a few seconds |
 | nesting | 512 MiB of stack for each of up to 8 threads |
-| terms made for one declaration | 67 million; universe levels, names, lists, texts and numbers with more than 64 bits count as well, large ones as several terms |
+| terms made for one declaration | 67 million, including universe levels, names, lists, texts and numbers with more than 64 bits. Large ones count as several terms. |
 | size of a computed number | 1 MiB; 128 MiB in Lean |
 | digits of a literal | 262,144 |
 | one name, as it is shown | 1 MiB |
 
 There is no answer after the time is over, not even if one was found.
+
+Each entry in the table of occurrences of inductive types counts as a term while
+the table is in use. A closed field type shared across many binders needs only
+one visit. For an open term, the check distinguishes depths because the same
+variable can refer to different parameters.
 
 **The limits are high.** They leave room for Mathlib, and so they do for a file that is
 made to cause work:

@@ -205,13 +205,14 @@ impl Checker<'_> {
             }
             let mut own = Vec::with_capacity(ty.ctors.len());
             for (index, &name) in (0..).zip(&ty.ctors) {
+                self.store.step()?;
                 let Some(constant) = rest.next() else { return wrong_block() };
                 let Kind::Ctor(ctor) = &constant.kind else { return wrong_block() };
                 let expected = Ctor {
                     inductive: types[block.types.len()].name,
                     index,
                     params: *params,
-                    fields: self.count_binders(constant.ty).saturating_sub(*params),
+                    fields: self.count_binders(constant.ty)?.saturating_sub(*params),
                 };
                 if constant.name != name || *ctor != expected || constant.params != first.params {
                     return wrong_block();
@@ -232,12 +233,13 @@ impl Checker<'_> {
         Ok(block)
     }
 
-    fn count_binders(&self, ty: Term) -> u32 {
+    fn count_binders(&mut self, ty: Term) -> Result<u32> {
         let (mut ty, mut count) = (ty, 0);
         while let Node::Pi(_, body) = self.store.node(ty) {
+            self.store.step()?;
             (ty, count) = (body, count + 1);
         }
-        count
+        Ok(count)
     }
 
     /// Wherever a constructor mentions a type of the block, it must be applied
@@ -248,12 +250,16 @@ impl Checker<'_> {
         let levels = self.store.params(&block.level_params);
         // The types cannot mention each other, because they are not declared yet.
         // That is found later, so only the names are of interest here.
-        let empty = Block { types: Vec::new(), ..block.clone() };
+        let empty = Block {
+            types: Vec::new(),
+            params: block.params,
+            level_params: block.level_params.clone(),
+        };
         let mut visited = Memo::default();
         for ty in &block.types {
             self.check_occurrences_in(ty.ty, 0, &empty, levels, &mut visited)?;
         }
-        let mut visited = Memo::default();
+        visited.clear();
         for ty in &block.types {
             for &(_, ty) in &ty.ctors {
                 self.check_occurrences_in(ty, 0, block, levels, &mut visited)?;
@@ -274,12 +280,22 @@ impl Checker<'_> {
         if matches!(node, Node::Bound(_) | Node::Sort(_) | Node::Nat(_) | Node::Str(_)) {
             return Ok(());
         }
-        let key = pair(depth, term.0);
+        // A closed term cannot refer to an outer parameter. Keep the root
+        // separate when it can introduce the parameters itself.
+        let scope = if self.store.loose(term) != 0 {
+            depth
+        } else if block.params != 0 {
+            depth.min(1)
+        } else {
+            0
+        };
+        let key = pair(scope, term.0);
         if visited.get(key).is_some() {
             return Ok(());
         }
-        visited.insert(key, 1);
         self.store.step()?;
+        self.store.check_scratch(visited.len() + 1)?;
+        visited.insert(key, 1);
         // Copies of nested types are kept apart by names that no module can
         // have. Lean uses this one and does not accept it in declarations.
         if let Node::Const(name, _) | Node::Proj(name, ..) = node {
@@ -379,7 +395,7 @@ impl<'c, 'a> Work<'c, 'a> {
         let is_reflexive = self.is_reflexive()?;
         self.declare_types(is_rec, is_reflexive);
         self.check_ctors()?;
-        self.declare_ctors();
+        self.declare_ctors()?;
         let into_all = self.eliminates_into_all()?;
         let recursors = self.recursors(into_all)?;
         self.check_recursors(&recursors)?;
@@ -434,6 +450,7 @@ impl<'c, 'a> Work<'c, 'a> {
         for (_, ty) in self.block.types.iter().flat_map(|ty| &ty.ctors) {
             let mut ty = *ty;
             while let Node::Pi(domain, body) = self.checker.store.node(ty) {
+                self.checker.store.step()?;
                 if self.mentions.any(self.checker, domain)? {
                     return Ok(true);
                 }
@@ -450,6 +467,7 @@ impl<'c, 'a> Work<'c, 'a> {
             // written as a function type nor what it mentions.
             let mut ty = *ty;
             while let Node::Pi(domain, body) = self.checker.store.node(ty) {
+                self.checker.store.step()?;
                 if matches!(self.checker.store.node(domain), Node::Pi(..))
                     && self.mentions.any(self.checker, domain)?
                 {
@@ -561,10 +579,10 @@ impl<'c, 'a> Work<'c, 'a> {
         }
     }
 
-    fn declare_ctors(&mut self) {
+    fn declare_ctors(&mut self) -> Result<()> {
         for block_type in &self.block.types {
             for (index, &(name, ty)) in (0..).zip(&block_type.ctors) {
-                let fields = self.checker.count_binders(ty) - self.block.params;
+                let fields = self.checker.count_binders(ty)? - self.block.params;
                 self.declare(Constant {
                     name,
                     params: (*self.block.level_params).into(),
@@ -579,6 +597,7 @@ impl<'c, 'a> Work<'c, 'a> {
             }
         }
         self.checker.forget();
+        Ok(())
     }
 
     /// Whether the recursors can produce values of all types, and not only
@@ -612,7 +631,7 @@ impl<'c, 'a> Work<'c, 'a> {
         let [block_type] = &self.block.types[..] else { return Ok(false) };
         let &[(_, ctor)] = &block_type.ctors[..] else { return Ok(false) };
         Ok(self.checker.store.is_always_zero(self.level)?
-            && self.checker.count_binders(ctor) <= self.block.params)
+            && self.checker.count_binders(ctor)? <= self.block.params)
     }
 
     fn open_ctor(&mut self, ctor: Term) -> Result<Opened> {
@@ -817,5 +836,126 @@ impl<'c, 'a> Work<'c, 'a> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicU32;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::Loader;
+    use crate::control::{Control, Meter, Stop};
+    use crate::env::Environment;
+    use crate::infer::Rules;
+    use crate::store::Store;
+
+    fn checker<'a>(env: &'a Environment, control: &'a Control, limit: usize) -> Checker<'a> {
+        let store = Store::new(&env.base, Meter::new(control, 1 << 20), limit);
+        Checker::new(env, Rules::of_revision(3).unwrap(), store)
+    }
+
+    #[test]
+    fn each_walk_over_constructor_fields_looks_at_the_clock() {
+        let env = Loader::new(0).finish();
+        let control = Control {
+            deadline: Some(Instant::now() - Duration::from_secs(1)),
+            end: AtomicU32::new(1),
+        };
+        let mut checker = checker(&env, &control, 1 << 20);
+        let prop = checker.store.sort(Level::ZERO);
+        let name = env.known.nat;
+        let mut ty = checker.store.constant(name, Levels::NONE);
+        for _ in 0..8192 {
+            ty = checker.store.term(Node::Pi(prop, ty));
+        }
+        let block = Block {
+            level_params: Arc::new([]),
+            params: 0,
+            types: vec![BlockType {
+                name,
+                ty: prop,
+                ctors: vec![(env.known.nat_zero, ty)],
+                recursor: Name::ANONYMOUS,
+            }],
+        };
+        let late = Stop::Limit("out of time".into());
+        assert_eq!(*checker.count_binders(ty).unwrap_err(), late);
+        let mut mentions = Mentions::new(vec![name]);
+        let mut work = Work::new(&mut checker, &block, &mut mentions);
+        assert_eq!(*work.is_rec().unwrap_err(), late);
+        assert_eq!(*work.is_reflexive().unwrap_err(), late);
+    }
+
+    #[test]
+    fn a_closed_field_type_is_visited_once_across_binders() {
+        let env = Loader::new(0).finish();
+        let control = Control { deadline: None, end: AtomicU32::new(1) };
+        const SIZE: usize = 128;
+        let mut checker = checker(&env, &control, 5 * SIZE);
+        let prop = checker.store.sort(Level::ZERO);
+        let bound = checker.store.term(Node::Bound(0));
+        let one = checker.store.term(Node::Pi(prop, bound));
+        let mut field = one;
+        for _ in 0..SIZE {
+            field = checker.store.term(Node::Pi(one, field));
+        }
+        let mut ty = checker.store.constant(env.known.nat, Levels::NONE);
+        for _ in 0..SIZE {
+            ty = checker.store.term(Node::Pi(field, ty));
+        }
+        let block = Block { level_params: Arc::new([]), params: 0, types: Vec::new() };
+        let mut visited = Memo::default();
+        checker.check_occurrences_in(ty, 0, &block, Levels::NONE, &mut visited).unwrap();
+        // The two chains of binders, the innermost field type and the result.
+        assert_eq!(visited.len(), 2 * SIZE + 2);
+    }
+
+    #[test]
+    fn open_occurrences_at_different_depths_share_the_term_budget() {
+        let env = Loader::new(0).finish();
+        let control = Control { deadline: None, end: AtomicU32::new(1) };
+        // Three terms and one name leave room for exactly two visits.
+        let mut checker = checker(&env, &control, 6);
+        let name = checker.store.fresh_name();
+        let constant = checker.store.constant(name, Levels::NONE);
+        let bound = checker.store.term(Node::Bound(0));
+        let term = checker.store.app(constant, bound);
+        let block = Block { level_params: Arc::new([]), params: 1, types: Vec::new() };
+        let mut visited = Memo::default();
+        checker.check_occurrences_in(term, 1, &block, Levels::NONE, &mut visited).unwrap();
+        assert_eq!(visited.len(), 2);
+        let error = checker.check_occurrences_in(term, 2, &block, Levels::NONE, &mut visited);
+        assert_eq!(*error.unwrap_err(), Stop::Limit("too many terms".into()));
+        assert_eq!(visited.len(), 2);
+        visited.clear();
+        checker.check_occurrences_in(term, 2, &block, Levels::NONE, &mut visited).unwrap();
+    }
+
+    #[test]
+    fn only_the_outer_binder_introduces_the_parameter() {
+        let env = Loader::new(0).finish();
+        let control = Control { deadline: None, end: AtomicU32::new(1) };
+        let mut checker = checker(&env, &control, 100);
+        let prop = checker.store.sort(Level::ZERO);
+        let name = checker.store.fresh_name();
+        let block = Block {
+            level_params: Arc::new([]),
+            params: 1,
+            types: vec![BlockType { name, ty: prop, ctors: Vec::new(), recursor: Name::ANONYMOUS }],
+        };
+        let constant = checker.store.constant(name, Levels::NONE);
+        let bound = checker.store.term(Node::Bound(0));
+        let result = checker.store.app(constant, bound);
+        let ctor = checker.store.term(Node::Pi(prop, result));
+        // Under another binder the same argument refers to a local variable.
+        for (term, depth) in [(result, 2), (ctor, 1)] {
+            let mut visited = Memo::default();
+            checker.check_occurrences_in(ctor, 0, &block, Levels::NONE, &mut visited).unwrap();
+            let error =
+                checker.check_occurrences_in(term, depth, &block, Levels::NONE, &mut visited);
+            assert!(matches!(*error.unwrap_err(), Stop::Rejected(_)));
+        }
     }
 }

@@ -444,6 +444,72 @@ Proof. reflexivity. Qed.
     assert!(report.certificate.is_some());
 }
 
+/// The call to Natural.add is a call to a fixpoint in another IR module.
+/// Rocq 9.3.1 can check it just as it checks a call in the same module.
+#[test]
+fn a_fixpoint_can_call_one_in_an_earlier_module() {
+    use llvtp_ir::{BinderInfo, ExtChild, Library};
+    use llvtp_theory::rocq::{Constant, Fix, Match};
+
+    let manifest = Manifest::rocq();
+    let limits = Limits::default();
+    let base = llvtp4rocq::import(&manifest, &limits, NATURAL.as_bytes()).unwrap();
+    let digests = ModuleDigests::compute(&base, &limits).unwrap();
+    let mut library = Library::new();
+    let first = library.link(&base, &digests, &limits).unwrap();
+    let index = base.name_index();
+    let mut b = ModuleBuilder::new(limits);
+    let name = |b: &mut ModuleBuilder, path: &str| {
+        path.split('.').fold(NameId::ANONYMOUS, |parent, part| {
+            let part = b.string(part).unwrap();
+            b.name(Name::Str(parent, part)).unwrap()
+        })
+    };
+    let levels = b.levels(&[]).unwrap();
+    let [ty, zero, add] = ["Natural.N", "Natural.zero", "Natural.add"].map(|path| {
+        let id = first.offset(index.find(path).unwrap());
+        let name = name(&mut b, path);
+        b.import(name, library.key(id)).unwrap();
+        b.expr(Expr::Const(name, levels)).unwrap()
+    });
+    // sum n = match n with zero => zero | suc p => add p (sum p) end.
+    let sum = name(&mut b, "Natural.sum");
+    let (name, info) = (NameId::ANONYMOUS, BinderInfo::Default);
+    let arrow = b.expr(Expr::Pi { name, info, ty, body: ty }).unwrap();
+    let var = b.expr(Expr::BVar(0)).unwrap();
+    let itself = b.expr(Expr::BVar(2)).unwrap();
+    let call = b.expr(Expr::App(itself, var)).unwrap();
+    let left = b.expr(Expr::App(add, var)).unwrap();
+    let step = b.expr(Expr::App(left, call)).unwrap();
+    let case = Match {
+        ty,
+        result: ExtChild { binders: 1, expr: ty },
+        value: var,
+        branches: vec![ExtChild { binders: 0, expr: zero }, ExtChild { binders: 1, expr: step }],
+    };
+    let body = b.ext(case.node()).unwrap();
+    let body = b.expr(Expr::Lam { name, info, ty, body }).unwrap();
+    let value = b.ext(Fix { ty: arrow, body, argument: 0 }.node()).unwrap();
+    let head = Head { name: sum, level_params: Box::default(), ty: arrow };
+    let constant = Constant { head, value, is_opaque: false, constraints: Vec::new() };
+    let decl = constant.decl(&mut b).unwrap();
+    b.add_decl(decl).unwrap();
+    let next = b.finish(base.meta().clone());
+
+    let mut environment = Environment::new(manifest, LoadOptions::default());
+    environment.load_containers(&encode(&base)[..]).unwrap();
+    environment.load_containers(&encode(&next)[..]).unwrap();
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let report = check(&environment, &Fake(&CALLS));
+    assert_eq!(report.outcome, Outcome::Accepted, "{:?}", report.diagnostics);
+    assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+    if let Some(rocq) = rocq() {
+        let report = check(&environment, rocq);
+        assert_eq!(report.outcome, Outcome::Accepted, "{:?}", report.diagnostics);
+        assert!(report.certificate.is_some());
+    }
+}
+
 /// Only plain data can be declared.
 #[test]
 fn other_types_are_refused() {

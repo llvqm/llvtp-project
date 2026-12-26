@@ -106,6 +106,9 @@ pub fn encode_within(
     library: &Library,
     limits: &Limits,
 ) -> Result<Vec<u8>, IrError> {
+    for import in module.imports() {
+        import.check_length(limits)?;
+    }
     let bytes = encode(module);
     let len = container_len(&bytes, limits)?;
     within("memory", module.memory_with(len), limits.memory)?;

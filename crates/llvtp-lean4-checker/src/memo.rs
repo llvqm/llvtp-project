@@ -40,6 +40,10 @@ pub(crate) fn pair(left: u32, right: u32) -> u64 {
 }
 
 impl Memo {
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
     pub fn clear(&mut self) {
         self.len = 0;
         if self.slots.len() > KEEP || self.round == u32::MAX {
