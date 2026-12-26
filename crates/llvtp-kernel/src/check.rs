@@ -188,6 +188,7 @@ pub fn check<'b, E: From<LoadError>>(
         constant_count: library.constant_count(),
         axioms: &axioms,
         timeout: options.timeout,
+        limits: limits.clone(),
     };
     // The checkers need the memory more.
     drop(library);

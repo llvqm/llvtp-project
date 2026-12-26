@@ -80,6 +80,7 @@ pub struct Job<'a> {
     pub(crate) constant_count: usize,
     pub(crate) axioms: &'a [String],
     pub(crate) timeout: Duration,
+    pub(crate) limits: Limits,
 }
 
 impl<'a> Job<'a> {
@@ -99,6 +100,7 @@ impl<'a> Job<'a> {
             constant_count,
             axioms,
             timeout,
+            limits: Limits::default(),
         }
     }
 
@@ -113,7 +115,13 @@ impl<'a> Job<'a> {
             constant_count,
             axioms,
             timeout,
+            limits: Limits::default(),
         }
+    }
+
+    /// Limits for reading and comparing the checker's output.
+    pub fn limits(&self) -> &Limits {
+        &self.limits
     }
 
     /// Number of constants that all declarations introduce.

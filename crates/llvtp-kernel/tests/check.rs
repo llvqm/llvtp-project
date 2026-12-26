@@ -62,6 +62,7 @@ struct Fake {
     version: &'static str,
     verdict: Verdict,
     calls: AtomicUsize,
+    expected_limits: Option<Limits>,
 }
 
 impl Fake {
@@ -71,7 +72,7 @@ impl Fake {
     }
 
     fn of(id: &'static str, version: &'static str, verdict: Verdict) -> Self {
-        Self { id, version, verdict, calls: AtomicUsize::new(0) }
+        Self { id, version, verdict, calls: AtomicUsize::new(0), expected_limits: None }
     }
 }
 
@@ -85,7 +86,10 @@ impl Backend for Fake {
     fn capabilities(&self) -> Capabilities {
         Capabilities::default()
     }
-    fn check(&self, _: &Job<'_>, _: u32) -> Verdict {
+    fn check(&self, job: &Job<'_>, _: u32) -> Verdict {
+        if let Some(expected) = &self.expected_limits {
+            assert_eq!(job.limits(), expected);
+        }
         self.calls.fetch_add(1, Ordering::Relaxed);
         self.verdict.clone()
     }
@@ -101,6 +105,23 @@ fn run(environment: &Environment, backends: &[&dyn Backend], options: &CheckOpti
 
 fn options(audit: AuditOptions) -> CheckOptions {
     CheckOptions { audit, ..CheckOptions::default() }
+}
+
+#[test]
+fn jobs_keep_the_environments_limits() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/abi/1.1");
+    for (theory, version) in [("rocq", "9.3.1"), ("agda", "2.9.0")] {
+        let bytes = std::fs::read(dir.join(format!("{theory}-transport.llvtp"))).unwrap();
+        let mut backend = Fake::of(theory, version, Verdict::Accepted);
+        for memory in [1 << 20, 4 << 30] {
+            let limits = Limits { memory, exprs: 4096, ..Limits::default() };
+            backend.expected_limits = Some(limits.clone());
+            let options = LoadOptions { limits, ..LoadOptions::default() };
+            let mut env = Environment::new(Manifest::builtin(theory).unwrap(), options);
+            env.load_containers_for_theory(bytes.as_slice()).unwrap();
+            assert_eq!(run(&env, &[&backend], &CheckOptions::default()).outcome, Outcome::Accepted);
+        }
+    }
 }
 
 #[test]
