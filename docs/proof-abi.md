@@ -1,6 +1,12 @@
 # Proof ABI
 
-Container ABI 1.0 and IR 1.0. Both are frozen; see [versions](#versions).
+Container ABI 1.0 and IR 1.0 remain frozen. See [versions](#versions).
+
+The [Rocq](rocq-profile.md#what-is-stored) and [Agda](agda-profile.md#what-is-stored)
+profiles use the existing extension encoding. A tag is interpreted under
+its theory and revision. For example, term tag 1 denotes a Rocq match
+and an Agda level type in their respective profiles. The file format does
+not select a default interpretation.
 
 ## IR
 
@@ -232,6 +238,13 @@ among them parts of `Init` from Lean 4.35.0, 4.36.0 and 4.37.0. Tests read them,
 their digests, write them again, and validate the certificates next to them. The bytes do
 not depend on the system: CI runs `scripts/results.sh` on Linux (x86-64) and macOS (arm64)
 and compares what it prints.
+
+[tests/abi/1.1](../tests/abi/1.1) adds reference containers, declaration
+and module digests, and certificates for `rocq` and `agda` revision 1.
+The directory number records the C ABI
+release that introduced these profiles. Each container still declares
+container ABI 1.0 and IR 1.0. The source export formats `rocq-export` and
+`agda-export` have their own independent version 1.0.
 
 Drafts 0.1 and 0.2 of the container, which were never released, are not readable any
 more. Import the export again. The digests of declarations are still the same. The

@@ -1,57 +1,75 @@
-# Draft profile for Agda
+# Agda profile
 
-`agda-draft` is the same experiment as the [draft for Rocq](rocq-profile.md) with a prover
-that works in another way: can a proof that Agda made be stored in LLVTP's modules and
-checked again by Agda, without its source and without the interface file? It covers
+`agda` revision 1 uses **Agda 2.9.0** with `--safe --without-K --double-check`.
+The [manifest](../crates/llvtp-theory/theories/agda.toml) records the release as
+`2.9.0` and `v2.9.0`. Reflection provides no build commit. Use a trusted
+installation.
 
-- [transport along an equality](../tests/fixtures/agda/Transport.agda), and
-- [addition](../tests/fixtures/agda/Natural.agda) on a type of numbers with a proof by
-  induction.
+The [recorded examples](../tests/fixtures/agda) cover transport along
+equality, induction on natural numbers and associativity of list append
+with uniform type parameters. The checker needs neither the original
+source nor its interface file. For v0.1.2 files use the
+[migration guide](migration-0.2.md).
 
-The answer is yes for both, but less is known after a check than for Rocq: there is
-[no second program](#what-to-trust) that looks at the result.
+## Setup
 
-Nothing about it is stable, as with the draft for Rocq. Nothing is translated between the
-two either. A proof from Rocq is checked by Rocq, and one from Agda by Agda.
-
-## Trying it
-
-This needs Agda 2.9.0. The
-[release](https://github.com/agda/agda/releases/tag/v2.9.0) has programs that need nothing
-else. Program and data files have to be in one directory, as follows, because LLVTP does not
-use what is installed elsewhere. The archive in this example is for a Mac with Apple silicon.
+Build the CLI from the repository root. Download the archive for the
+current platform from [Agda 2.9.0](https://github.com/agda/agda/releases/tag/v2.9.0).
+The commands below use Apple silicon. On Linux x86-64 the file is
+`Agda-v2.9.0-linux.tar.xz`. The [CI installer](../scripts/ci_provers.sh)
+records and verifies the SHA-256 of both archives.
 
 ```bash
-mkdir -p ~/.local/share/llvtp/agda-2.9.0/bin
+cargo build --locked --release -p llvtp-cli
+export AGDA_PREFIX="$HOME/.local/share/llvtp/agda-2.9.0"
+mkdir -p "$AGDA_PREFIX/bin" "$AGDA_PREFIX/share"
+tar -xJf Agda-v2.9.0-macOS-arm64.tar.xz -C "$AGDA_PREFIX/bin" agda
+Agda_datadir="$AGDA_PREFIX/share" "$AGDA_PREFIX/bin/agda" --setup
+test -f "$AGDA_PREFIX/share/2.9.0/lib/prim/Agda/Primitive.agda"
 ```
+
+Create `share` before running `--setup`. Agda otherwise falls back to the
+user's data directory. The script defaults to the prefix above.
+
+## Checking a library
+
+[agda_export.sh](../scripts/agda_export.sh) checks the source and exports
+the named roots plus their dependencies. `first` is an additional root
+because the proof of associativity does not use it.
 
 ```bash
-tar -xJf Agda-v2.9.0-macOS-arm64.tar.xz -C ~/.local/share/llvtp/agda-2.9.0/bin
+scripts/agda_export.sh lists.ndjson tests/fixtures/agda/Lists.agda first append-assoc
+target/release/llvtp import --theory agda lists.ndjson -o lists.llvtp
+target/release/llvtp check --theory agda lists.llvtp --toolchain "$AGDA_PREFIX" \
+    --require Lists.first --require Lists.append-assoc --certificate lists.cert
+target/release/llvtp certificate --theory agda lists.llvtp lists.cert
+target/release/llvtp export --theory agda lists.llvtp
 ```
 
-```bash
-Agda_datadir=~/.local/share/llvtp/agda-2.9.0/share ~/.local/share/llvtp/agda-2.9.0/bin/agda --setup
+The last command prints source for `Lists.agda`. Only `check` and the
+initial export script need the installation. The Agda exporter is part
+of LLVTP and requires no separate plugin.
+
+## Export format 1.0
+
+The [reader](../crates/llvtp4agda/src/import.rs) accepts UTF-8 NDJSON with
+a newline after each record, up to 16 MiB per line. One metadata record is
+followed by `data` or `function` records in dependency order, then one
+`end.declarations` count. A data type includes its constructors in the
+same record.
+
+```json
+{"meta":{"format":{"name":"agda-export","version":"1.0"},"agda":"2.9.0"}}
 ```
 
-[agda_export.sh](../scripts/agda_export.sh) checks a file and exports the definitions that
-are named, with all that they need. It looks for Agda in `$AGDA_PREFIX`, by default the
-directory above.
-
-```bash
-scripts/agda_export.sh transport.ndjson tests/fixtures/agda/Transport.agda transport-refl
-```
-
-```bash
-llvtp import --theory agda-draft transport.ndjson -o transport.llvtp
-```
-
-From here on, only the module is needed.
-
-```bash
-llvtp check --theory agda-draft transport.llvtp --toolchain ~/.local/share/llvtp/agda-2.9.0
-```
-
-`llvtp export --theory agda-draft` shows the source that Agda gets to read.
+Terms use space-separated postfix words. `v` and `c` take a variable
+index or a qualified constant name. `a`, `l` and `p` stand for application,
+lambda and Pi, with uppercase variants for hidden arguments. A Pi also
+carries the binder name. `U z s m S` denote the level type, zero,
+successor, maximum and a sort. `d` makes a dot pattern and `k` takes
+a hyphen followed by the visibility of each constructor argument
+(`v` visible or `h` hidden). The [reference exports](../tests/fixtures/agda)
+and [compatibility files](../tests/abi/1.1) fix the translation to IR.
 
 ## What is stored
 
@@ -77,7 +95,10 @@ Agda's terms do not say what type the variable of a `λ` has, but its clauses do
 the `lam` of the IR is only used for clauses, and `λ` is a node with one child under one
 variable. Its payload is one byte, 1 if the argument is hidden.
 
-The children of the others are:
+All other extension terms have no payload and bind zero variables.
+Level and zero have no children, successor and `Set` have one, and
+maximum has its two operands in order. A dot pattern has one child.
+A function declaration has no payload and stores its clauses in order.
 
 | Node | Children |
 |---|---|
@@ -91,21 +112,32 @@ is stored as the dot pattern `.x`.
 A function may call itself in its clauses. Why this ends is not stored, because Agda finds
 it out again. Nested recursion like in Ackermann's function works as well.
 
-### Hidden arguments
+### Data and hidden arguments
 
-Whether an argument is hidden is noted at the `pi`, and for uses it must follow from the
-type of the constant. If a variable has a type like `{x : A} → A`, its uses with an argument
-are refused. [Semantic digests](proof-abi.md#digests) do not include which arguments are
-hidden, since this does not change what is proved.
+Data types use the [shared rules for plain data](rocq-profile.md#data-types-and-recursion).
+The parameters in `data List (A : Set) : Set` are explicit in the type and
+hidden in its constructors. The source writer restores them once on the
+declaration and checks the constructor parameter prefix before dropping it.
+
+A Pi records argument visibility. The importer and source writer follow
+transparent aliases defined by one equation without arguments, including
+chains of aliases. They preserve the alias in the stored term. Hidden
+applications through a variable or an arbitrary computed type remain
+unsupported. The [semantic digest](proof-abi.md#digests) ignores Pi binder
+visibility. The flag in an extension lambda is part of its payload.
 
 ### What is refused
 
-These are errors of the exporter, never left out: postulates, `abstract`, primitives, records,
-`with`, absurd patterns, copatterns, functions with patterns inside of terms, literals,
-instance arguments, irrelevance, erasure, `Prop`, `Setω`, functions on levels without their
-arguments, mutual definitions, and data types with parameters or indices other than the
-standard equality. Agda does not even let it open a file with `--cubical`, `--sized-types` or
-`--prop`.
+The exporter refuses postulates, `abstract` definitions, unsupported
+primitives, records, generated `with` auxiliaries, absurd patterns,
+copatterns, pattern lambdas, literals, instance arguments, irrelevance,
+erasure, `Prop`, `Setω`, partially applied level functions, mutual
+definitions, and indexed families other than the pinned equality.
+Agda itself limits which modules can be imported under the chosen flags.
+
+Agda gives a generated `with` auxiliary a final name of the form
+`with-` followed by digits. This spelling is reserved even if the user
+writes it directly. Ordinary names such as `with-default` are supported.
 
 The importer refuses names that are not made of ASCII letters, digits, `'` and `-`. This
 includes local functions in a `where`, for which Agda makes names with `_`.
@@ -121,13 +153,13 @@ not have the form above.
 
 ## How it is checked
 
-LLVTP writes source, in which everything is said explicitly. Then this has to succeed:
+LLVTP writes explicit source and requires both steps to succeed.
 
 1. Agda checks the source with `--safe --without-K --double-check` in an empty directory. All
    warnings are errors. There are no libraries, settings or environment variables of the
    user.
-2. Another process exports the definitions of the result. They must have the same semantic
-   digests as those of the module.
+2. Another process exports the definitions of the result. Their names and semantic
+   closure digests must agree with those of the module.
 
 | Answer | Meaning |
 |---|---|
@@ -157,25 +189,17 @@ the search ends.
   done.
 - **The library that comes with Agda.** Step 2 compares its equality with the pin.
 
-The open reports of contradictions in Agda 2.9.0 are about sized types, Cubical Agda and
-univalence, and those that were corrected since are about Cubical Agda and floating-point
-numbers. None of these can be used here.
-
-## What came out
-
-- The export that is made from the regenerated source has the same bytes as the original,
-  names included. A check needs less than a second.
-- Definitions by clauses fit in extension nodes as well as Rocq's `match` and `fix` do. The IR
-  did not have to change, and neither did the container.
-- Less of the IR is used than for Rocq. Its levels, sorts and functions follow Lean and Rocq,
-  and Agda has its own of each.
-- `transport-refl` is only accepted because of the clause of `transport`, and `add-zero` only
-  because of both clauses of `add`. Each was changed to see this.
-
-Not tried: data types with parameters, `with`, and more than one module.
-
 ## Tests
 
-`cargo test -p llvtp-kernel --test agda` has the round trips, proofs that were made wrong, and
-source that the exporter has to refuse. Without Agda it does only what needs none, and says
-so. `LLVTP_REQUIRE_AGDA=1` makes this an error. CI has no Agda.
+The [kernel tests](../crates/llvtp-kernel/tests/agda.rs) cover all three
+reference libraries, multiplication, aliases, `with-default`, unsupported
+generated helpers and proofs with altered clauses. The
+[profile tests](../crates/llvtp-kernel/tests/profiles.rs) also check the
+recorded bytes without running Agda.
+
+```bash
+LLVTP_REQUIRE_AGDA=1 cargo test --locked -p llvtp-kernel --test agda
+```
+
+CI sets this variable on both systems. Without it a missing installation
+skips the checks that need Agda.

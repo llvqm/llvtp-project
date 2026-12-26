@@ -1,6 +1,6 @@
 [package]
 name = "llvtp4agda"
-description = "Draft of an Agda export reader and a writer of Agda source for the LLVTP IR"
+description = "Agda export reader and writer of Agda source for the LLVTP IR"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

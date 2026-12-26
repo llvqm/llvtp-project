@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 llvtp-ir.workspace = true
+llvtp-source.workspace = true
 llvtp-theory.workspace = true
 llvtp4lean.workspace = true
 llvtp-kernel.workspace = true

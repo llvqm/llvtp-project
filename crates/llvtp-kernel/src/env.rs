@@ -4,14 +4,14 @@ use std::io::{self, BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use llvtp_ir::{ClosedTerm, Library, Meta, encode_within};
+use llvtp_ir::{ClosedTerm, IrError, Library, Limits, Meta, encode_within};
 use llvtp_lean4_checker::Program;
 use llvtp_theory::Manifest;
 use llvtp4lean::{EmitError, Emitter, ImportError, TempDir};
 
 use crate::backend::Backend;
 use crate::check::{Backends, CheckOptions, Report, check};
-use crate::source::{Files, Input, LoadError, LoadOptions, Loaded, Modules};
+use crate::source::{Files, Input, LoadError, LoadOptions, Modules, source_emitter};
 use crate::terms::load_program;
 
 /// The containers of all loaded modules, one after another.
@@ -67,6 +67,7 @@ pub enum EnvError {
     NothingLoaded,
     Load(LoadError),
     Emit(EmitError),
+    Source(llvtp_source::EmitError),
 }
 
 impl fmt::Display for EnvError {
@@ -75,6 +76,7 @@ impl fmt::Display for EnvError {
             Self::NothingLoaded => write!(f, "the environment holds no module"),
             Self::Load(error) => write!(f, "{error}"),
             Self::Emit(error) => write!(f, "{error}"),
+            Self::Source(error) => write!(f, "{error}"),
         }
     }
 }
@@ -133,7 +135,14 @@ impl Environment {
     /// failure the environment is as before.
     pub fn load_containers(&mut self, input: impl BufRead) -> Result<(), EnvError> {
         let mut input = Input::containers(&self.options, input);
-        self.load(&mut input)
+        self.load(&mut input, false)
+    }
+
+    /// Also requires every module to belong to this environment's theory
+    /// and to have a known revision. A mismatch rolls back the entire input.
+    pub fn load_containers_for_theory(&mut self, input: impl BufRead) -> Result<(), EnvError> {
+        let mut input = Input::containers(&self.options, input);
+        self.load(&mut input, true)
     }
 
     /// Like [`load_containers`](Self::load_containers) for a Lean 4 export.
@@ -141,7 +150,7 @@ impl Environment {
     pub fn load_lean_export(&mut self, input: impl BufRead) -> Result<(), EnvError> {
         let manifest = self.manifest.clone();
         let mut input = Input::lean_export(&manifest, &self.options, input);
-        self.load(&mut input)
+        self.load(&mut input, true)
     }
 
     /// Like [`load_containers`](Self::load_containers) for an export of a prover that
@@ -149,7 +158,7 @@ impl Environment {
     pub fn load_prover_export(&mut self, input: impl BufRead) -> Result<(), EnvError> {
         let manifest = self.manifest.clone();
         let mut input = Input::prover_export(&manifest, &self.options, input);
-        self.load(&mut input)
+        self.load(&mut input, true)
     }
 
     /// Reads a term written like a Lean 4 export that has no declarations.
@@ -164,10 +173,10 @@ impl Environment {
     ) -> Result<(), EnvError> {
         let manifest = self.manifest.clone();
         let mut files = Files::new(&manifest, self.options.clone(), paths);
-        self.load(&mut files)
+        self.load(&mut files, false)
     }
 
-    fn load(&mut self, modules: &mut dyn Modules) -> Result<(), EnvError> {
+    fn load(&mut self, modules: &mut dyn Modules, require_theory: bool) -> Result<(), EnvError> {
         self.forget_program();
         let mut store = match self.store.take() {
             Some(store) => store,
@@ -177,7 +186,11 @@ impl Environment {
         let limits = &self.options.limits;
         let mut meta = self.meta.clone();
         let mut read = || -> Result<(), LoadError> {
-            while let Some(Loaded { module, .. }) = modules.next_module(&mut self.library)? {
+            while let Some(loaded) = modules.next_module(&mut self.library)? {
+                if require_theory {
+                    loaded.require_theory(&self.manifest)?;
+                }
+                let module = loaded.module;
                 // An export with nothing new gives an empty module.
                 if meta.is_none() || !module.decls().is_empty() {
                     // What is stored has to be readable again.
@@ -242,6 +255,11 @@ impl Environment {
         Ok(())
     }
 
+    /// Writes a single Rocq or Agda source file from the stored modules.
+    pub fn write_prover_source(&self, out: &mut impl Write) -> Result<(), EnvError> {
+        write_prover_source(&self.manifest, &self.options.limits, &mut self.modules()?, out)
+    }
+
     /// Checks all modules with the given checkers.
     pub fn check(
         &self,
@@ -274,4 +292,32 @@ impl Environment {
     ) -> Result<Result<(), crate::CertError>, EnvError> {
         Ok(certificate.validate(&self.manifest, &mut self.modules()?)?)
     }
+}
+
+/// Writes one source library using the same emitter as the delegated checker.
+pub fn write_prover_source(
+    manifest: &Manifest,
+    limits: &Limits,
+    modules: &mut dyn Modules,
+    out: &mut impl Write,
+) -> Result<(), EnvError> {
+    let mut emitter = source_emitter(&manifest.theory).ok_or_else(|| {
+        EnvError::Source(llvtp_source::EmitError::Unsupported(format!(
+            "{} has no source emitter",
+            manifest.theory
+        )))
+    })?;
+    let mut library = Library::new();
+    while let Some(loaded) = modules.next_module(&mut library)? {
+        loaded.require_theory(manifest)?;
+        emitter.module(&loaded.module, &loaded.digests).map_err(EnvError::Source)?;
+        let used = library.memory() + modules.memory() + emitter.memory() + loaded.module.memory();
+        if used > limits.memory {
+            return Err(
+                LoadError::Ir(IrError::Limit { what: "memory", limit: limits.memory }).into()
+            );
+        }
+    }
+    out.write_all(emitter.finish().map_err(EnvError::Source)?.text.as_bytes())?;
+    Ok(())
 }

@@ -36,10 +36,16 @@ theorem from `witnesses.lean` that kernels judge differently, except for
 the answers of [verified models](../../docs/verification.md). `scripts/verify.sh` writes
 them.
 
-`rocq/transport.ndjson` and `rocq/natural.ndjson` are exports of `rocq/Transport.v` and
-`rocq/Natural.v` by Rocq 9.3.0, for the [draft profile](../../docs/rocq-profile.md).
-`scripts/rocq_export.sh` writes them.
+[Rocq](../../docs/rocq-profile.md) and [Agda](../../docs/agda-profile.md)
+each have three source files and three NDJSON exports. The producers are
+Rocq 9.3.1 and Agda 2.9.0. Both export formats are version 1.0.
 
-`agda/transport.ndjson` and `agda/natural.ndjson` are exports of `transport-refl` in
-`agda/Transport.agda` and of `add-zero` in `agda/Natural.agda` by Agda 2.9.0, for the other
-[draft profile](../../docs/agda-profile.md). `scripts/agda_export.sh` writes them.
+| Library | Example | Agda roots in order |
+|---|---|---|
+| `Transport` | transport along equality | `transport-refl` |
+| `Natural` | addition and induction | `add-zero` |
+| `Lists` | options, lists and associativity of append | `first append-assoc` |
+
+Run [scripts/results.sh](../../scripts/results.sh) to generate fresh exports
+in a temporary directory, compare them byte for byte and recheck the
+[compatibility files](../abi/1.1). This also exercises the Lean toolchains.

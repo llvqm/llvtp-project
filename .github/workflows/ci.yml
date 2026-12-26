@@ -54,12 +54,14 @@ jobs:
             elan: aarch64-apple-darwin
             elan-sha256: 168e74a381e01c4d6d322f04dc72ab08fec416cbfb3aaa7805f209231f61acf6
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 100
     env:
       ELAN_VERSION: v4.5.0
       LEAN_VERSIONS: 4.35.0 4.36.0 4.37.0
-      # Without this, tests that need Lean pass without doing anything.
+      # Every prover must be present, including in the C client tests.
       LLVTP_REQUIRE_TOOLCHAINS: 1
+      LLVTP_REQUIRE_ROCQ: 1
+      LLVTP_REQUIRE_AGDA: 1
     outputs:
       Linux: ${{ steps.results.outputs.Linux }}
       macOS: ${{ steps.results.outputs.macOS }}
@@ -112,11 +114,51 @@ jobs:
           done
           df -h .
 
-      - name: Test, with Lean
+      - name: Install native build dependencies
+        run: |
+          if [[ $RUNNER_OS == Linux ]]; then
+              sudo apt-get update
+              sudo apt-get install -y libgmp-dev pkg-config rsync xz-utils
+          elif ! pkg-config --exists gmp; then
+              brew install gmp pkgconf
+          fi
+          pkg-config --modversion gmp
+
+      - name: Look for Rocq and Agda in the cache
+        id: provers
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.local/share/llvtp/ci/opam/llvtp-rocq-9.3.1
+            ~/.local/share/llvtp/ci/agda-2.9.0
+          key: provers-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('scripts/ci_provers.sh') }}
+      - name: Install Rocq 9.3.1 and Agda 2.9.0
+        if: steps.provers.outputs.cache-hit != 'true'
+        run: scripts/ci_provers.sh "$HOME/.local/share/llvtp/ci"
+      - name: Verify prover installations and rebuild the plugin
+        run: |
+          export ROCQ_PREFIX="$HOME/.local/share/llvtp/ci/opam/llvtp-rocq-9.3.1"
+          export AGDA_PREFIX="$HOME/.local/share/llvtp/ci/agda-2.9.0"
+          echo "ROCQ_PREFIX=$ROCQ_PREFIX" >>"$GITHUB_ENV"
+          echo "AGDA_PREFIX=$AGDA_PREFIX" >>"$GITHUB_ENV"
+          test "$("$ROCQ_PREFIX/bin/ocamlopt" -version)" = 5.5.2
+          test "$("$AGDA_PREFIX/bin/agda" --numeric-version)" = 2.9.0
+          test -f "$AGDA_PREFIX/share/2.9.0/lib/prim/Agda/Primitive.agda"
+          scripts/rocq_exporter.sh
+      - name: Save Rocq and Agda to the cache
+        if: steps.provers.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.local/share/llvtp/ci/opam/llvtp-rocq-9.3.1
+            ~/.local/share/llvtp/ci/agda-2.9.0
+          key: ${{ steps.provers.outputs.cache-primary-key }}
+
+      - name: Test all three theories and both C ABI versions
         run: |
           cargo test --workspace --locked -- --show-output 2>&1 | tee "$RUNNER_TEMP/tests.log"
-          if grep SKIPPED "$RUNNER_TEMP/tests.log"; then
-              echo "::error::a test was skipped although Lean is installed"
+          if grep -E 'SKIPPED|NOT RUN:|[1-9][0-9]* ignored;' "$RUNNER_TEMP/tests.log"; then
+              echo "::error::a required test was skipped"
               exit 1
           fi
 
@@ -130,7 +172,7 @@ jobs:
           diff <(sed -n '/^\[\[pin\]\]/,$p' crates/llvtp-theory/theories/lean4.toml) \
               <(sed 1d "$RUNNER_TEMP/pins.toml")
 
-      - name: Make containers and certificates
+      - name: Compare prover exports, containers, digests and certificates to the record
         id: results
         run: |
           scripts/results.sh | tee "$RUNNER_TEMP/results.txt"
@@ -146,7 +188,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Compare containers and certificates
+      - name: Compare exports, sources, containers, digests and certificates
         env:
           LINUX: ${{ needs.test.outputs.Linux }}
           MACOS: ${{ needs.test.outputs.macOS }}

@@ -10,7 +10,8 @@ use llvtp_ir::{
 };
 use llvtp_kernel::{
     Backends, CertError, Certificate, CheckOptions, Choice, EnvError, Environment, Files,
-    LoadError, LoadOptions, Loaded, Modules, Outcome, Output, Report, TermError, source_emitter,
+    LoadError, LoadOptions, Loaded, Modules, Outcome, Output, Report, TermError,
+    write_prover_source,
 };
 use llvtp_theory::{AuditOptions, Manifest, PermittedAxiom};
 use llvtp4lean::{Emitter, emit_term};
@@ -96,25 +97,33 @@ fn in_file(path: &str, error: impl Display) -> Error {
 
 fn import(mut args: Args) -> Result<bool> {
     let (manifest, mut options) = load_options(&mut args)?;
-    if let Some(terms) = args.value("--module-terms")? {
+    let terms = args.value("--module-terms")?;
+    let base = args.values("--base")?;
+    if manifest.theory != "lean4" && (terms.is_some() || !base.is_empty()) {
+        return Err(Error::Usage("--base and --module-terms require lean4".into()));
+    }
+    if let Some(terms) = terms {
         let terms = terms.parse().ok().filter(|&terms| terms > 0);
         options.module_terms =
             terms.ok_or_else(|| Error::Usage("--module-terms needs a number".into()))?;
     }
-    let base = args.values("--base")?;
     let output = args.value("-o")?.ok_or_else(|| Error::Usage("import needs -o FILE".into()))?;
     let [input] = args.positional()?;
 
     let mut library = Library::new();
     let mut files = Files::new(&manifest, options.clone(), &base);
-    while files.next_module(&mut library)?.is_some() {}
+    while let Some(loaded) = files.next_module(&mut library)? {
+        loaded.require_theory(&manifest)?;
+    }
     let (base_len, base_constants) = (library.len(), library.constant_count());
 
     let limits = options.limits.clone();
     let mut out = Output::create(&output).map_err(|error| in_file(&output, error))?;
     let mut files = Files::new(&manifest, options, [&input]);
     let mut modules = 0;
-    while let Some(Loaded { module, .. }) = files.next_module(&mut library)? {
+    while let Some(loaded) = files.next_module(&mut library)? {
+        loaded.require_theory(&manifest)?;
+        let module = loaded.module;
         let bytes =
             encode_within(&module, &library, &limits).map_err(|error| in_file(&output, error))?;
         out.write_all(&bytes).map_err(|error| in_file(&output, error))?;
@@ -158,15 +167,15 @@ fn write_export<W: Write>(
     let limits = options.limits.clone();
     let mut library = Library::new();
     let mut files = Files::new(manifest, options, inputs);
-    if let Some(mut emitter) = source_emitter(&manifest.theory) {
-        while let Some(Loaded { module, digests, .. }) = files.next_module(&mut library)? {
-            emitter.module(&module, &digests).map_err(failed)?;
-        }
-        out.write_all(emitter.finish().map_err(failed)?.text.as_bytes()).map_err(failed)?;
+    if manifest.theory != "lean4" {
+        write_prover_source(manifest, &limits, &mut files, &mut out)?;
+        out.flush().map_err(failed)?;
         return Ok(out);
     }
     let mut emitter = Emitter::new(out, &limits);
-    while let Some(Loaded { module, .. }) = files.next_module(&mut library)? {
+    while let Some(loaded) = files.next_module(&mut library)? {
+        loaded.require_theory(manifest)?;
+        let module = loaded.module;
         emitter.module(&module).map_err(failed)?;
         let used = library.memory() + files.memory() + emitter.memory() + module.memory();
         if used > limits.memory {
@@ -297,7 +306,7 @@ fn read_term(environment: &Environment, path: &str) -> Result<ClosedTerm> {
 /// Answers a question about terms after checking the modules they use.
 fn term(mut args: Args) -> Result<bool> {
     let (manifest, load) = load_options(&mut args)?;
-    if source_emitter(&manifest.theory).is_some() {
+    if manifest.theory != "lean4" {
         return Err(Error::Usage(format!("term does not support {}", manifest.theory)));
     }
     let checks = checks(&mut args, &manifest, "llvtp")?;

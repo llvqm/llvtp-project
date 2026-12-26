@@ -19,3 +19,5 @@ llvtp-kernel.workspace = true
 [[bin]]
 name = "llvtp"
 path = "src/main.rs"
+# Reserve target/doc/llvtp for the C library. The CLI documents itself with --help.
+doc = false

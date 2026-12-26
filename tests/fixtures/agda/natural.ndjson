@@ -1,4 +1,4 @@
-{"meta":{"format":{"name":"agda-export","version":"0.1"},"agda":"2.9.0"}}
+{"meta":{"format":{"name":"agda-export","version":"1.0"},"agda":"2.9.0"}}
 {"data":{"name":"Natural.N","type":"z S ","params":0,"constructors":[{"name":"Natural.N.zero","type":"c Natural.N "},{"name":"Natural.N.suc","type":"c Natural.N c Natural.N p _ "}]}}
 {"data":{"name":"Agda.Builtin.Equality._≡_","type":"U v 0 S v 0 v 1 v 3 S p _ p x P A P a ","params":3,"constructors":[{"name":"Agda.Builtin.Equality._≡_.refl","type":"U v 0 S v 0 c Agda.Builtin.Equality._≡_ v 2 A v 1 A v 0 a v 0 a P x P A P a "}]}}
 {"function":{"name":"Natural.add","type":"c Natural.N c Natural.N c Natural.N p _ p _ ","clauses":[{"variables":[{"name":"m","hidden":false,"type":"c Natural.N "}],"patterns":"c Natural.N.zero k - v 0 ","kinds":"vv","result":"v 0 "},{"variables":[{"name":"n","hidden":false,"type":"c Natural.N "},{"name":"m","hidden":false,"type":"c Natural.N "}],"patterns":"c Natural.N.suc v 1 k -v v 0 ","kinds":"vv","result":"c Natural.N.suc c Natural.add v 1 a v 0 a a "}]}}

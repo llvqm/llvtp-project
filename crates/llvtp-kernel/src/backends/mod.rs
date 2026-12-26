@@ -78,17 +78,28 @@ fn prefix(choice: Choice<'_>) -> Result<&Path, String> {
 }
 
 /// The exporter is LLVTP's own, but it has to be built for that Rocq.
-fn start_rocq(choice: Choice<'_>) -> Result<Rocq, String> {
+fn start_rocq(choice: Choice<'_>, exporter: Option<&Path>) -> Result<Rocq, String> {
     let prefix = prefix(choice)?;
-    let exporter = std::env::var_os("LLVTP_ROCQ_EXPORTER").map(PathBuf::from);
-    let exporter = exporter.ok_or("LLVTP_ROCQ_EXPORTER has to name the exporter's directory")?;
-    Rocq::new(prefix, &exporter)
+    let exporter = exporter.ok_or("the Rocq exporter's directory has to be given")?;
+    Rocq::new(prefix, exporter)
 }
 
 /// Finds checkers by name. The toolchain is needed only for external ones.
 pub fn backends<'a>(
     names: impl IntoIterator<Item = &'a str>,
     choice: Choice<'_>,
+) -> Result<Backends<'static>, BackendError> {
+    let exporter =
+        std::env::var_os("LLVTP_ROCQ_EXPORTER").filter(|s| !s.is_empty()).map(PathBuf::from);
+    backends_with_exporter(names, choice, exporter.as_deref())
+}
+
+/// Like [`backends`], with an explicit Rocq plugin path. Embedders can use
+/// different exporters without reading or changing the process environment.
+pub fn backends_with_exporter<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+    choice: Choice<'_>,
+    exporter: Option<&Path>,
 ) -> Result<Backends<'static>, BackendError> {
     let mut found = None;
     let mut toolchain = || match &found {
@@ -104,9 +115,10 @@ pub fn backends<'a>(
             "nanoda" => {
                 Box::new(toolchain().and_then(Nanoda::new).map_err(BackendError::Toolchain)?)
             }
-            "rocq" => {
-                Box::new(start_rocq(choice).map_err(|error| BackendError::Prover("Rocq", error))?)
-            }
+            "rocq" => Box::new(
+                start_rocq(choice, exporter)
+                    .map_err(|error| BackendError::Prover("Rocq", error))?,
+            ),
             "agda" => {
                 let agda = prefix(choice).and_then(Agda::new);
                 Box::new(agda.map_err(|error| BackendError::Prover("Agda", error))?)

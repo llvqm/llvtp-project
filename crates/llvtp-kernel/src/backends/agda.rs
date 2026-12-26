@@ -130,7 +130,7 @@ impl Agda {
             let message = format!("cannot compare the result: {others}{}", output.stderr);
             return Err(Verdict::Inconclusive(excerpt(&message)));
         }
-        compare(&Manifest::agda_draft(), source, export.as_bytes())
+        compare(&Manifest::agda(), source, export.as_bytes())
             .map_err(|message| Verdict::Inconclusive(excerpt(&message)))
     }
 }

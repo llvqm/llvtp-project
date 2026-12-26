@@ -6,7 +6,12 @@
 # build the exporter.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-prefix=${ROCQ_PREFIX:-$HOME/.opam/llvtp-rocq-9.3.0}
+prefix=$(cd "${ROCQ_PREFIX:-$HOME/.opam/llvtp-rocq-9.3.1}" && pwd -P)
+version=$("$prefix/bin/rocq" --print-version)
+if [[ ${version%% *} != 9.3.1 ]]; then
+    echo "Rocq 9.3.1 required, found ${version%% *}" >&2
+    exit 1
+fi
 exporter="$root/target/rocq-exporter"
 library=$(basename "$2" .v)
 work=$(mktemp -d)

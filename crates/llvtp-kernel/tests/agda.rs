@@ -19,6 +19,12 @@ const TRANSPORT: &str = include_str!("../../../tests/fixtures/agda/transport.ndj
 const NATURAL: &str = include_str!("../../../tests/fixtures/agda/natural.ndjson");
 const TIMEOUT: Duration = Duration::from_secs(120);
 
+fn prefix() -> PathBuf {
+    std::env::var_os("AGDA_PREFIX").map(PathBuf::from).unwrap_or_else(|| {
+        std::env::home_dir().unwrap_or_default().join(".local/share/llvtp/agda-2.9.0")
+    })
+}
+
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
 }
@@ -26,9 +32,7 @@ fn root() -> PathBuf {
 fn agda() -> Option<&'static Agda> {
     static AGDA: OnceLock<Option<Agda>> = OnceLock::new();
     let start = || {
-        let prefix = std::env::var_os("AGDA_PREFIX").map(PathBuf::from).unwrap_or_else(|| {
-            std::env::home_dir().unwrap_or_default().join(".local/share/llvtp/agda-2.9.0")
-        });
+        let prefix = prefix();
         if !prefix.join("bin/agda").exists() && std::env::var_os("LLVTP_REQUIRE_AGDA").is_none() {
             eprintln!("NOT RUN: {} has no Agda", prefix.display());
             return None;
@@ -39,7 +43,7 @@ fn agda() -> Option<&'static Agda> {
 }
 
 fn load(text: &str) -> Environment {
-    let mut environment = Environment::new(Manifest::agda_draft(), LoadOptions::default());
+    let mut environment = Environment::new(Manifest::agda(), LoadOptions::default());
     environment.load_prover_export(text.as_bytes()).unwrap();
     environment
 }
@@ -67,22 +71,25 @@ fn words(text: &str) -> String {
 
 /// Exports definitions of a source file with the script for users.
 fn export(name: &str, text: &str, definitions: &[&str]) -> Result<String, String> {
-    static NUMBER: AtomicUsize = AtomicUsize::new(0);
-    let number = NUMBER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("llvtp-agda-{}-{number}", std::process::id()));
-    std::fs::create_dir(&dir).unwrap();
+    let temp = llvtp4lean::TempDir::new().unwrap();
+    let dir = temp.path().canonicalize().unwrap();
     let [source, output] = [format!("{name}.agda"), "out.ndjson".into()].map(|file| dir.join(file));
     std::fs::write(&source, text).unwrap();
     let mut command = Command::new(root().join("scripts/agda_export.sh"));
+    // Exercise a relative prefix from outside the project. The script changes
+    // directories to run the prover and must keep the same installation.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(prefix().canonicalize().unwrap(), dir.join("tools")).unwrap();
+        command.current_dir(&dir).env("AGDA_PREFIX", "./tools");
+    }
     let ran = command.arg(&output).arg(&source).args(definitions).output().unwrap();
-    let result = if ran.status.success() {
+    if ran.status.success() {
         Ok(std::fs::read_to_string(&output).unwrap())
     } else {
         assert!(!output.exists());
         Err(words(&String::from_utf8_lossy(&ran.stderr)))
-    };
-    std::fs::remove_dir_all(&dir).unwrap();
-    result
+    }
 }
 
 fn source(environment: &Environment) -> Source {
@@ -99,25 +106,60 @@ fn source(environment: &Environment) -> Source {
 #[test]
 fn transport_survives_the_round_trip() {
     let original = include_str!("../../../tests/fixtures/agda/Transport.agda");
-    survives("Transport", original, "transport-refl", TRANSPORT);
+    survives("Transport", original, &["transport-refl"], TRANSPORT);
 }
 
 /// The same with a recursive type, a recursive function and a proof by induction.
 #[test]
 fn addition_survives_the_round_trip() {
     let original = include_str!("../../../tests/fixtures/agda/Natural.agda");
-    survives("Natural", original, "add-zero", NATURAL);
+    survives("Natural", original, &["add-zero"], NATURAL);
 }
 
-fn survives(name: &str, original: &str, last: &str, fixture: &str) {
+#[test]
+fn lists_survive_the_round_trip() {
+    let original = include_str!("../../../tests/fixtures/agda/Lists.agda");
+    let fixture = include_str!("../../../tests/fixtures/agda/lists.ndjson");
+    survives("Lists", original, &["first", "append-assoc"], fixture);
+}
+
+/// Constructors keep the two parameters in order, including in a field
+/// of an earlier type. A function can still swap them in its result.
+#[test]
+fn two_parameters_survive_rechecking() {
     let Some(agda) = agda() else { return };
-    let exported = export(name, original, &[last]).unwrap();
+    let text = "
+{-# OPTIONS --safe --without-K #-}
+module Pairing where
+
+data Pair (A B : Set) : Set where
+  pair : A → B → Pair A B
+
+data Pairs (A B : Set) : Set where
+  empty : Pairs A B
+  more : Pair A B → Pairs A B → Pairs A B
+
+swap : {A B : Set} → Pair A B → Pair B A
+swap (pair a b) = pair b a
+
+flip : {A B : Set} → Pairs A B → Pairs B A
+flip empty = empty
+flip (more x xs) = more (swap x) (flip xs)
+";
+    let environment = load(&export("Pairing", text, &["flip"]).unwrap());
+    let report = check(&environment, agda);
+    assert_eq!(report.outcome, Outcome::Accepted, "{:?}", report.diagnostics);
+}
+
+fn survives(name: &str, original: &str, names: &[&str], fixture: &str) {
+    let Some(agda) = agda() else { return };
+    let exported = export(name, original, names).unwrap();
     assert!(exported == fixture, "the fixture is not what Agda makes of its source: {exported}");
 
     // Only the container goes on.
     let mut stored = Vec::new();
     load(&exported).write_containers(&mut stored).unwrap();
-    let mut environment = Environment::new(Manifest::agda_draft(), LoadOptions::default());
+    let mut environment = Environment::new(Manifest::agda(), LoadOptions::default());
     environment.load_containers(&stored[..]).unwrap();
     let report = check(&environment, agda);
     assert_eq!(report.outcome, Outcome::Accepted, "{:?}", report.diagnostics);
@@ -125,7 +167,7 @@ fn survives(name: &str, original: &str, last: &str, fixture: &str) {
     assert!(report.audit.unwrap().axioms.is_empty());
 
     // The names of variables come back as well, which the check does not require.
-    let again = export(name, &source(&environment).text, &[last]).unwrap();
+    let again = export(name, &source(&environment).text, names).unwrap();
     assert!(again == fixture, "{again}");
 }
 
@@ -286,8 +328,8 @@ fn everything_else_is_refused() {
         ("postulate f : Set", "it is a postulate, or abstract"),
         ("abstract\n  f : Set₁\n  f = Set", "it is a postulate, or abstract"),
         ("record f : Set where", "records are not supported"),
-        ("data f (A : Set) : Set where c : A → f A", "data types with parameters"),
-        ("data f : Set → Set₁ where c : (A : Set) → f A", "data types with parameters"),
+        ("data f {A : Set} : Set where c : A → f {A}", "hidden parameters"),
+        ("data f : Set → Set₁ where c : (A : Set) → f A", "data types with indices"),
         ("data f : Set₁ where c : f", "in another universe than Set"),
         ("data f : Set where c : (N → f) → f", "something else than plain data"),
         ("f : Set → Set\nf A = {x : A} → {{y : A}} → A", "instance arguments"),
@@ -328,6 +370,37 @@ fn everything_else_is_refused() {
             });
         }
     });
+}
+
+/// The type alias remains a declaration. Both the patterns and the application
+/// must get their visibility from it, even through a second alias.
+#[test]
+fn hidden_arguments_through_an_alias() {
+    let Some(agda) = agda() else { return };
+    let program = "{-# OPTIONS --safe --without-K #-}
+module Alias where
+data N : Set where
+  zero : N
+Fun : Set₁
+Fun = {A : Set} → A → A
+Other : Set₁
+Other = Fun
+with-default : Other
+with-default {A} x = x
+with-2nd : N
+with-2nd = with-default zero
+sample : N
+sample = with-2nd
+";
+    let exported = export("Alias", program, &["sample"]).unwrap();
+    let environment = load(&exported);
+    let text = source(&environment).text;
+    assert!(text.contains("with-default : Other"), "{text}");
+    assert!(text.contains("with-default {A}"), "{text}");
+    assert!(text.contains("with-default {N}"), "{text}");
+    assert!(text.contains("with-2nd : N"), "{text}");
+    let report = check(&environment, agda);
+    assert_eq!(report.outcome, Outcome::Accepted, "{:?}", report.diagnostics);
 }
 
 /// The nodes are general enough for other proofs.
@@ -381,7 +454,7 @@ mirror-mirror : ∀ t → mirror (mirror t) ≡ t
 mirror-mirror (leaf b)     = refl
 mirror-mirror (node l b r) = node-equal b (mirror-mirror l) (mirror-mirror r)
 
--- Functions in functions, which the kernel of Rocq 9.3.0 gets wrong.
+-- Nested recursive calls.
 data N : Set where
   zero : N
   suc  : N → N
@@ -493,7 +566,7 @@ fn the_audit_comes_first() {
             "`T.f` is not declared yet",
         ),
     ] {
-        let mut environment = Environment::new(Manifest::agda_draft(), LoadOptions::default());
+        let mut environment = Environment::new(Manifest::agda(), LoadOptions::default());
         let said = match environment.load_prover_export(text.as_bytes()) {
             Ok(_) => {
                 let report = check(&environment, &Fake(&CALLS));

@@ -1,5 +1,5 @@
 /*
- * LLVTP Kernel ABI, version 1.0.
+ * LLVTP Kernel ABI, version 1.1.
  *
  * Rules that hold for every function:
  *
@@ -29,7 +29,7 @@ extern "C" {
 #endif
 
 #define LLVTP_ABI_MAJOR 1
-#define LLVTP_ABI_MINOR 0
+#define LLVTP_ABI_MINOR 1
 
 /* Values are never reused. Treat unknown ones as failure. */
 typedef int32_t llvtp_status;
@@ -47,7 +47,7 @@ typedef int32_t llvtp_status;
 #define LLVTP_E_VERSION 5
 /* A resource limit was reached. */
 #define LLVTP_E_LIMIT 6
-/* No theory revision is known for the input's producer. */
+/* Unknown theory or no theory revision known for the input's producer. */
 #define LLVTP_E_THEORY 7
 /* Reading or writing failed. */
 #define LLVTP_E_IO 8
@@ -66,7 +66,8 @@ typedef int32_t llvtp_status;
 /* The audit found a violation, such as an axiom that is not permitted, or a
  * term rests on such an axiom. */
 #define LLVTP_E_REFUSED 17
-/* No given checker implements the modules' theory revision without known gaps. */
+/* The operation is unsupported, or no given checker implements the modules'
+ * theory revision without known gaps. */
 #define LLVTP_E_UNSUPPORTED 18
 /* A checker is revoked for the theory revision. */
 #define LLVTP_E_REVOKED 19
@@ -93,9 +94,28 @@ typedef struct llvtp_buf {
     size_t len;
 } llvtp_buf;
 
-/* Module formats. */
+/* Containers are bidirectional for all theories. A Lean export is also
+ * bidirectional. Rocq and Agda read their NDJSON exports on import and write
+ * source on export. Using a format in the wrong direction or with another
+ * theory gives LLVTP_E_ARGUMENT. */
 #define LLVTP_FORMAT_CONTAINER 1u
 #define LLVTP_FORMAT_LEAN4_EXPORT 2u
+#define LLVTP_FORMAT_ROCQ_EXPORT 3u
+#define LLVTP_FORMAT_ROCQ_SOURCE 4u
+#define LLVTP_FORMAT_AGDA_EXPORT 5u
+#define LLVTP_FORMAT_AGDA_SOURCE 6u
+
+/* Added in 1.1. Strings are copied during creation. */
+typedef struct llvtp_theory_options_v1 {
+    uint32_t struct_size;
+    uint32_t reserved; /* must be 0 */
+    llvtp_str theory; /* "lean4", "rocq" or "agda" */
+    /* Directory built by scripts/rocq_exporter.sh. Required to check Rocq
+     * proofs, optional for other Rocq operations, empty for other theories.
+     * Relative to the working directory at creation. No environment variable
+     * is consulted for this path. Use only a trusted installation. */
+    llvtp_str rocq_exporter;
+} llvtp_theory_options_v1;
 
 typedef struct llvtp_env_options_v1 {
     uint32_t struct_size;
@@ -123,13 +143,17 @@ typedef struct llvtp_axiom_v1 {
 typedef struct llvtp_check_options_v1 {
     uint32_t struct_size;
     uint32_t flags;
-    /* Checkers to run: "leanchecker", "llvtp", "nanoda". All must accept. If
-     * there are none, leanchecker is used. */
+    /* All listed checkers must accept. Lean supports "leanchecker" (default),
+     * "llvtp" and "nanoda". Rocq and Agda use "rocq" and "agda" respectively,
+     * also when the list is empty. */
     const llvtp_str *backends;
     size_t backend_count;
     /* Version or directory of the Lean toolchain that provides leanchecker and
      * nanoda. If empty, the version that produced the first module. The checker
-     * llvtp is part of the library and needs no toolchain. */
+     * llvtp is part of the library and needs no toolchain.
+     * Rocq and Agda require a trusted installation directory with bin/rocq
+     * or bin/agda, relative to the working directory at check time or absolute.
+     * The input file cannot select an installation. */
     llvtp_str toolchain;
     /* Axioms permitted in addition to the theory's defaults. */
     const llvtp_axiom_v1 *axioms;
@@ -158,11 +182,21 @@ llvtp_status llvtp_abi_version_v1(uint32_t *major, uint32_t *minor);
 /* Name of a status, valid forever. LLVTP_E_ARGUMENT for unknown values. */
 llvtp_status llvtp_status_string_v1(llvtp_status status, llvtp_str *out);
 
-/* Capabilities of a checker, as a set of LLVTP_CAP_* bits. */
+/* Capabilities of a Lean checker, as a set of LLVTP_CAP_* bits. */
 llvtp_status llvtp_backend_caps_v1(llvtp_str backend, uint64_t *out);
+
+/* Added in 1.1. Returns LLVTP_E_THEORY for an unknown theory and
+ * LLVTP_E_UNAVAILABLE for a checker outside its set. No program is run. */
+llvtp_status llvtp_theory_backend_caps_v1(llvtp_str theory, llvtp_str backend, uint64_t *out);
 
 /* Creates an environment for the Lean 4 theory. `options` may be NULL. */
 llvtp_status llvtp_env_create_v1(const llvtp_env_options_v1 *options, llvtp_env **out);
+
+/* Added in 1.1. `theory` is required. `options` may be NULL. The environment
+ * accepts containers only of the chosen theory (LLVTP_E_LINK) with known
+ * revisions (LLVTP_E_VERSION). An unknown theory gives LLVTP_E_THEORY. */
+llvtp_status llvtp_env_create_for_theory_v1(const llvtp_theory_options_v1 *theory,
+                                           const llvtp_env_options_v1 *options, llvtp_env **out);
 
 /* Frees an environment. NULL is allowed. */
 llvtp_status llvtp_env_free_v1(llvtp_env *env);
@@ -182,8 +216,9 @@ llvtp_status llvtp_env_import_file_v1(llvtp_env *env, uint32_t format, llvtp_str
 llvtp_status llvtp_env_diag_count_v1(const llvtp_env *env, size_t *out);
 llvtp_status llvtp_env_diag_get_v1(const llvtp_env *env, size_t index, llvtp_str *out);
 
-/* Writes all modules of an environment: containers one after another, or a
- * single Lean export. LLVTP_E_STATE if there is none. */
+/* Writes all modules as consecutive containers, one Lean export, one Rocq
+ * source file or one Agda source file. An empty environment gives LLVTP_E_STATE.
+ * Source output requires a single supported library. */
 llvtp_status llvtp_export_v1(llvtp_env *env, uint32_t format, llvtp_buf *out);
 
 /* Like llvtp_export_v1, but writes a file, a part at a time. An existing file
@@ -201,9 +236,17 @@ llvtp_status llvtp_export_file_v1(llvtp_env *env, uint32_t format, llvtp_str pat
 llvtp_status llvtp_check_v1(llvtp_env *env, const llvtp_check_options_v1 *options,
                             llvtp_report **out);
 
+/* Added in 1.1. Compares the loaded declarations and audit to a trusted
+ * certificate. No proofs are rechecked and the certificate is unsigned.
+ * LLVTP_E_FORMAT for malformed text, LLVTP_E_STATE for a mismatch or empty
+ * environment, LLVTP_E_UNSUPPORTED for an unknown or insufficient checker,
+ * LLVTP_E_REVOKED for a revocation, LLVTP_E_REFUSED for an audit failure.
+ * Diagnostics are kept in the environment. */
+llvtp_status llvtp_certificate_validate_v1(llvtp_env *env, llvtp_str certificate);
+
 /*
- * Questions about single terms, which may use the constants of the modules in
- * an environment.
+ * Questions about single terms may use the constants of a Lean environment.
+ * Rocq and Agda return LLVTP_E_UNSUPPORTED.
  *
  * The modules themselves are taken for granted. `report` therefore has to come
  * from a check that accepted exactly the declarations that the environment has

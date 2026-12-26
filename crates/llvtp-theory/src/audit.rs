@@ -82,7 +82,7 @@ pub enum Violation {
         name: String,
     },
     /// An inductive type that is neither plain data nor in the checker's library. Only
-    /// the drafts for Rocq and Agda have this restriction.
+    /// the profiles for Rocq and Agda have this restriction.
     UnknownInductive {
         name: String,
     },

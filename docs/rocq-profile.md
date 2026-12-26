@@ -1,56 +1,69 @@
-# Draft profile for Rocq
+# Rocq profile
 
-`rocq-draft` is an experiment: can a proof that Rocq made be stored in LLVTP's modules
-and checked again by Rocq, without its source and without the compiled file? It covers
+`rocq` revision 1 uses **Rocq 9.3.1** and its core library. The
+[manifest](../crates/llvtp-theory/theories/rocq.toml) identifies this release by
+`9.3.1` and `vo-90301`. The latter is the compiled-file version. It cannot
+distinguish private builds with the same identifiers. Use a trusted installation.
 
-- [transport along an equality](../tests/fixtures/rocq/Transport.v), and
-- [addition](../tests/fixtures/rocq/Natural.v) on a type of numbers with a proof by
-  induction.
+The [recorded examples](../tests/fixtures/rocq) cover transport along
+equality, induction on natural numbers and associativity of list append
+with uniform type parameters. The checker reads a stored module without
+the original source or compiled file. To reuse work from v0.1.2, follow the
+[migration guide](migration-0.2.md).
 
-The answer is yes for both. There is a [draft for Agda](agda-profile.md) with the same two
-examples.
+## Setup
 
-Nothing about it is stable. The [ABIs](architecture.md#three-abis) promise that a module
-stays readable and keeps its digest, but not that its nodes keep their meaning under this
-name. A profile that is meant to last will be called something else.
-
-## Trying it
-
-This needs Rocq 9.3.0, for example from opam in a switch of its own. Only the core library
-is used.
+Build the CLI from the repository root. The following commands use a
+separate opam switch and leave the current selection unchanged. If the
+switch already exists, use its prefix and rebuild the plugin.
 
 ```bash
-opam switch create llvtp-rocq-9.3.0 ocaml-base-compiler.5.5.2
-```
-
-```bash
-opam install --switch=llvtp-rocq-9.3.0 rocq-core.9.3.0
-```
-
-[rocq_exporter.sh](../scripts/rocq_exporter.sh) builds the exporter, a
-[plugin](../rocq/src/llvtp_export.ml) for Rocq, without installing it.
-[rocq_export.sh](../scripts/rocq_export.sh) compiles a file and exports it. Both look for
-Rocq in `$ROCQ_PREFIX`, by default `~/.opam/llvtp-rocq-9.3.0`.
-
-```bash
+cargo build --locked --release -p llvtp-cli
+opam switch create llvtp-rocq-9.3.1 ocaml-base-compiler.5.5.2 --no-switch
+opam install --switch=llvtp-rocq-9.3.1 rocq-core.9.3.1
+export ROCQ_PREFIX="$(opam var --switch=llvtp-rocq-9.3.1 prefix)"
 scripts/rocq_exporter.sh
+export LLVTP_ROCQ_EXPORTER="$PWD/target/rocq-exporter"
 ```
+
+The [plugin](../rocq/src/llvtp_export.ml) is compiled by
+[rocq_exporter.sh](../scripts/rocq_exporter.sh) outside the switch. Both Rocq
+scripts default to `~/.opam/llvtp-rocq-9.3.1`. A plugin and any compiled
+libraries must be rebuilt with the selected release.
+
+## Checking a library
 
 ```bash
-scripts/rocq_export.sh transport.ndjson tests/fixtures/rocq/Transport.v
+scripts/rocq_export.sh lists.ndjson tests/fixtures/rocq/Lists.v
+target/release/llvtp import --theory rocq lists.ndjson -o lists.llvtp
+target/release/llvtp check --theory rocq lists.llvtp --toolchain "$ROCQ_PREFIX" \
+    --require Lists.append_assoc --certificate lists.cert
+target/release/llvtp certificate --theory rocq lists.llvtp lists.cert
+target/release/llvtp export --theory rocq lists.llvtp
 ```
 
-```bash
-llvtp import --theory rocq-draft transport.ndjson -o transport.llvtp
+The last command prints regenerated source. Save it as `Lists.v` in a
+fresh directory to retain the original logical name. `check` needs both
+the toolchain and exporter directories. Import, source export and
+certificate validation need neither. The C interface takes the exporter
+path in [theory options](kernel-abi.md#selecting-a-theory).
+
+## Export format 1.0
+
+The [reader](../crates/llvtp4rocq/src/ndjson.rs) accepts UTF-8 NDJSON with
+a newline after each record, up to 1 MiB per line. A file begins with one
+metadata record and ends with `end.declarations` counting definitions and
+inductive blocks.
+
+```json
+{"meta":{"format":{"name":"rocq-export","version":"1.0"},"rocq":{"version":"9.3.1","vo":90301}}}
 ```
 
-From here on, only the module is needed.
-
-```bash
-LLVTP_ROCQ_EXPORTER=target/rocq-exporter llvtp check --theory rocq-draft transport.llvtp --toolchain ~/.opam/llvtp-rocq-9.3.0
-```
-
-`llvtp export --theory rocq-draft` shows the source that Rocq gets to read.
+Name (`in`), level (`il`) and expression (`ie`) identifiers are consecutive
+within their own tables. Name 0 is anonymous and level 0 is zero. Expression
+indices begin at 0. References use earlier entries. The declaration records
+are `def` and `inductive`. The [reference exports](../tests/fixtures/rocq)
+and [compatibility files](../tests/abi/1.1) fix the translation to IR.
 
 ## What is stored
 
@@ -85,11 +98,12 @@ payload they would count for the [semantic digest](proof-abi.md#digests). Names 
 `fun` and `forall` are kept.
 
 Children of a `fix` are its type and, under one variable for the function itself, its value.
-The payload is the number of the argument that gets smaller, in four bytes.
+The payload is the zero-based number of the decreasing argument as an
+unsigned 32-bit little-endian integer.
 
 A constant has its value and then two terms `Type@{l}`, `Type@{r}` for each universe
-constraint. Its payload is one byte that says whether it is opaque, and one for each
-constraint, 0 for `l < r` and 1 for `l <= r`.
+constraint. The first payload byte is 1 for opaque and 0 for transparent. Each
+constraint contributes one more byte, 0 for `l < r` and 1 for `l <= r`.
 
 ### Universes
 
@@ -108,21 +122,25 @@ all universes of an inductive type, and refuses the type otherwise.
 
 ### Data types and recursion
 
-A module can declare *plain data*: a type in `Set` without parameters and indices, whose
-constructors take only values of this type or of plain types before it. Numbers, `bool` and
-binary trees are plain data, lists of any type are not. The rules of a prover for inductive
-types are simple in this case, and there is nothing in the declaration that only the
-exporter could know.
+A plain data declaration has one inductive type in `Set` with no indices.
+Zero or more explicit type parameters may range over `Set`. For example,
+`List (A : Set)` has constructors `nil : List A` and
+`cons : A -> List A -> List A`. The [shared audit](../crates/llvtp-theory/src/data.rs)
+checks the following conditions for both provers.
 
-Recursion is a single `fix`. **None may be in another one**, not even in a constant that is
-used there. With this, `add` on numbers is possible, but not `mul`, which calls `add`.
+- Each constructor abstracts the same parameters and returns the declared
+  type applied to every parameter in its original order. Rocq binds these
+  constructor parameters explicitly and Agda binds them implicitly.
+- A field may be a parameter, the type itself, or an earlier plain type in
+  the module. Applied field types must use the complete parameter list in
+  order. An earlier type with no parameters is also allowed.
+- Constructors cannot depend on earlier fields, substitute a new argument
+  under recursion, or contain a nested recursive occurrence. Arity, field
+  and parameter counts, order and recursion metadata must agree.
 
-The reason is that Rocq 9.3.0 has two errors in how it checks `fix`, by which `False` can be
-proved. [One](https://github.com/rocq-prover/rocq/issues/22759) needs a `let` before the
-`fix`, and there are none here. [The other](https://github.com/rocq-prover/rocq/pull/22645)
-needs one `fix` in another. The kernel looks into constants while it checks a `fix`, so those
-count as well. Both the exporter and the audit look for this. Rocq 9.3.1 has corrected the
-two errors, so with that release the rule would not be needed.
+Each `fix` defines one function. Another one may occur in it, either locally or
+through a named definition. For instance, multiplication may call addition. Rocq
+checks that recursive calls decrease on the specified argument.
 
 For each inductive type, Rocq declares principles of induction. They are exported like other
 constants, except for `N_sind`, which is about `SProp`. The script says that it was left out.
@@ -130,27 +148,27 @@ If a proof used it, that would be an error.
 
 ### What is refused
 
-Everything else is an error of the exporter: axioms, mutual `fix`, `cofix`, `let`,
+The exporter refuses axioms, mutual `fix`, `cofix`, `let`,
 casts, primitive values and projections, `SProp`, universe and sort polymorphism, mutual and
 coinductive types, recursive types that are not plain data, records, modules within a file,
 rewrite rules, names that are not ASCII, universes that belong to no declaration, and
 whatever was made with a check of Rocq turned off.
 
 The [audit](theory-abi.md#audit) refuses inductive types that are neither plain data nor
-`eq`, which has a [pin](theory-abi.md#pins). It also refuses a `fix` in a `fix`, nodes that
+`eq`, which has a [pin](theory-abi.md#pins). It also refuses nodes that
 do not have the form above, and constants that mention themselves.
 
 ## How it is checked
 
 Rocq reads only source and its own compiled files, so LLVTP writes source. Everything that
-is stored is in it, with full names and universes. Then all of this has to succeed:
+is stored is in it, with full names and universes. All three steps must succeed.
 
 1. `rocq compile` makes a compiled file in an empty directory. It has the core library, but
    no other libraries, settings, plugins or environment variables of the user.
 2. `rocqchk` checks this file, and reports that it depends on no axiom and on nothing that
    was not checked.
 3. In another process, the exporter reads this file. The result must have exactly the
-   declarations of the module, with the same semantic digests.
+   declaration names and semantic closure digests of the module.
 
 The third step is there because of how source is read. Rocq's elaborator fills in what is
 missing and can change terms. Whatever it does, the answer is about the stored proof or
@@ -178,34 +196,22 @@ has not happened so far.
   done.
 - **The core library** of the installed Rocq. The third step compares its `eq` with the pin.
 
-Rocq 9.3.1 corrects several errors of 9.3.0 with which `False` can be proved. By their
-[descriptions](https://github.com/rocq-prover/rocq/blob/V9.3.1/doc/sphinx/changes.rst) they
-need fixpoints or cofixpoints, `let` in constructors, `SProp`, primitive arrays, modules,
-cumulative types, an impredicative `Set`, or the compilers for reduction. Only fixpoints are
-covered here, with [the rule](#data-types-and-recursion) that is there because of this, and the
-check turns the compilers off. Before another one is added, it has to be decided again whether
-9.3.0 is good enough.
-
-## What came out
-
-- For transport, the export that is made from the regenerated source has the same bytes as the
-  original, names included. For addition, a variable that hid another one has a new name.
-  Rocq needs less than a second for each check.
-- `transport_refl` says that transport along `eq_refl` does nothing. It has no proof
-  without unfolding and reducing the `match`. If `transport` is changed to be opaque, only this
-  theorem is rejected.
-- Leaving out how the result depends on the index, or a universe constraint that is needed,
-  is noticed by Rocq.
-- The same nodes are enough for a result that depends on the equation itself (the `J` rule),
-  for what `rewrite` and `destruct` make, and for lemmas from the core library.
-- Extension nodes were enough. Two things did not fit well: a node cannot contain a
-  universe, so constraints have to be written as pairs of types, and an inductive block has
-  no place for what only Rocq knows about it.
-
-Not tried: inductive types with parameters, mutual recursion and universe polymorphism.
+[Rocq 9.3.1](https://github.com/rocq-prover/rocq/releases/tag/V9.3.1) corrects the
+guard checking errors that required the restriction on nested fixpoints in the
+draft for 9.3.0. Rebuild the plugin and compiled libraries for 9.3.1.
 
 ## Tests
 
-`cargo test -p llvtp-kernel --test rocq` has the round trips, proofs that were made wrong, and
-source that the exporter has to refuse. Without Rocq it does only what needs none, and says
-so. `LLVTP_REQUIRE_ROCQ=1` makes this an error. CI has no Rocq.
+The [kernel tests](../crates/llvtp-kernel/tests/rocq.rs) exercise the three
+reference libraries, multiplication through addition, a local nested
+fixpoint, rejection of wrong proofs, universe constraints and opacity.
+Regeneration may rename a shadowed variable in `Natural`. The semantic
+comparison ignores this difference. The [profile tests](../crates/llvtp-kernel/tests/profiles.rs)
+also check the recorded bytes without running Rocq.
+
+```bash
+LLVTP_REQUIRE_ROCQ=1 cargo test --locked -p llvtp-kernel --test rocq
+```
+
+CI sets this variable on both systems. Without it a missing installation
+skips the checks that need Rocq.

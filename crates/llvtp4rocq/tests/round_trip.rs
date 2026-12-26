@@ -3,13 +3,13 @@ use llvtp_theory::Manifest;
 use llvtp_theory::rocq::{Constant, Match};
 use llvtp4rocq::{EmitError, EmitSource, Emitter, Source, import};
 
-/// What Rocq 9.3.0 made of `tests/fixtures/rocq/Transport.v`.
+/// What Rocq 9.3.1 made of `tests/fixtures/rocq/Transport.v`.
 const TRANSPORT: &str = include_str!("../../../tests/fixtures/rocq/transport.ndjson");
 
 const NATURAL: &str = include_str!("../../../tests/fixtures/rocq/natural.ndjson");
 
 fn read(text: &str) -> Module {
-    import(&Manifest::rocq_draft(), &Limits::default(), text.as_bytes()).unwrap()
+    import(&Manifest::rocq(), &Limits::default(), text.as_bytes()).unwrap()
 }
 
 fn emit(module: &Module) -> Result<Source, EmitError> {
@@ -104,7 +104,7 @@ fn all_branches_have_to_be_there() {
 
 #[test]
 fn containers_keep_everything() {
-    for text in [TRANSPORT, NATURAL] {
+    for text in [TRANSPORT, NATURAL, include_str!("../../../tests/fixtures/rocq/lists.ndjson")] {
         contained(&read(text));
     }
 }
@@ -149,14 +149,18 @@ fn damaged_exports_are_errors() {
         (change(r#"{"ie":0,"sort":2}"#, r#"{"ie":1,"sort":2}"#), "expected identifier 0"),
         (change(r#"{"ie":0,"sort":2}"#, r#"{"ie":0,"sort":3}"#), "level 3 is not defined"),
         (change(r#"[7,"<=",3]"#, r#"[7,"=",3]"#), "unknown relation"),
-        (change(r#""version":"9.3.0""#, r#""version":"9.3.1""#), "no theory revision"),
-        (change(r#""vo":90300"#, r#""vo":90301"#), "no theory revision"),
-        (change(r#""version":"0.1""#, r#""version":"0.2""#), "unknown format"),
+        (
+            change(r#""version":"9.3.1","vo":90301"#, r#""version":"9.3.0","vo":90300"#),
+            "no theory revision",
+        ),
+        (change(r#""version":"9.3.1""#, r#""version":"9.3.0""#), "no theory revision"),
+        (change(r#""vo":90301"#, r#""vo":90300"#), "no theory revision"),
+        (change(r#""version":"1.0""#, r#""version":"0.1""#), "unknown format"),
         (TRANSPORT.split_once('\n').unwrap().1.to_owned(), "metadata"),
         (String::new(), "not complete"),
     ];
     for (text, expected) in cases {
-        let error = import(&Manifest::rocq_draft(), &Limits::default(), text.as_bytes());
+        let error = import(&Manifest::rocq(), &Limits::default(), text.as_bytes());
         let error = error.unwrap_err().to_string();
         assert!(error.contains(expected), "{expected}: {error}");
     }

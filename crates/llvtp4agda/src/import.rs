@@ -3,18 +3,19 @@ use std::io::BufRead;
 use std::rc::Rc;
 
 use llvtp_ir::{
-    BinderInfo, Constructor, Decl, Expr, ExprId, Head, InductiveBlock, InductiveType, IrError,
-    Limits, Meta, Module, ModuleBuilder, Name, NameId,
+    BinderInfo, Constructor, Decl, Expr, ExprId, Head, InductiveBlock, InductiveType, Limits, Meta,
+    Module, ModuleBuilder, Name, NameId,
 };
-use llvtp_source::{ImportError, Lines};
+use llvtp_source::{ConstructorScan, ImportError, ImportErrorKind, Lines};
 use llvtp_theory::Manifest;
 use llvtp_theory::agda::{Function, Node};
 use serde::Deserialize;
 
 use crate::names::{AGDA, is_equality};
+use crate::visibility::Visibility;
 
 /// The only format that exists.
-const FORMAT: (&str, &str) = ("agda-export", "0.1");
+const FORMAT: (&str, &str) = ("agda-export", "1.0");
 
 /// One line. It has exactly one of these.
 #[derive(Debug, Default, Deserialize)]
@@ -95,11 +96,7 @@ struct EndLine {
     declarations: usize,
 }
 
-type Result<T> = std::result::Result<T, String>;
-
-fn text(error: IrError) -> String {
-    error.to_string()
-}
+type Result<T> = std::result::Result<T, ImportErrorKind>;
 
 /// Reads an export as one module.
 pub fn import(
@@ -112,6 +109,8 @@ pub fn import(
         builder: ModuleBuilder::new(limits.clone()),
         meta: None,
         known: HashMap::new(),
+        visibility: Visibility::default(),
+        scan: ConstructorScan::default(),
         declarations: 0,
         ended: false,
     };
@@ -143,6 +142,8 @@ struct Reader<'a> {
     builder: ModuleBuilder,
     meta: Option<Meta>,
     known: HashMap<String, Known>,
+    visibility: Visibility,
+    scan: ConstructorScan,
     declarations: usize,
     ended: bool,
 }
@@ -171,7 +172,7 @@ impl Lines for Reader<'_> {
     }
 
     fn memory(&self) -> u64 {
-        self.builder.memory() + 200 * self.known.len() as u64
+        self.builder.memory() + 200 * self.known.len() as u64 + self.visibility.memory()
     }
 
     fn line(&mut self, line: Line) -> Result<()> {
@@ -206,7 +207,10 @@ impl Reader<'_> {
     fn meta(&self, meta: &MetaLine) -> Result<Meta> {
         let format = (meta.format.name.as_str(), meta.format.version.as_str());
         if format != FORMAT {
-            return Err(format!("unknown format {} {}", format.0, format.1));
+            return Err(ImportErrorKind::UnsupportedFormat {
+                name: format.0.into(),
+                version: format.1.into(),
+            });
         }
         let (producer, version) = ("agda", &meta.agda);
         let commit = format!("v{version}");
@@ -214,7 +218,7 @@ impl Reader<'_> {
         Ok(Meta {
             theory: self.manifest.theory.clone(),
             theory_revision: revision
-                .ok_or_else(|| format!("no theory revision is defined for Agda {version}"))?,
+                .ok_or_else(|| ImportErrorKind::UnknownProducer(format!("Agda {version}")))?,
             producer_name: producer.into(),
             producer_version: version.clone(),
             producer_commit: commit,
@@ -224,18 +228,18 @@ impl Reader<'_> {
     }
 
     fn part(&mut self, prefix: NameId, part: &str) -> Result<NameId> {
-        let part = self.builder.string(part).map_err(text)?;
-        self.builder.name(Name::Str(prefix, part)).map_err(text)
+        let part = self.builder.string(part)?;
+        self.builder.name(Name::Str(prefix, part)).map_err(Into::into)
     }
 
     /// The name of something new.
     fn new_name(&mut self, name: &str) -> Result<NameId> {
         let parts: Vec<&str> = name.split('.').collect();
         if !is_equality(&parts) && !parts.iter().all(|part| AGDA.is_name(part)) {
-            return Err(format!("the name {name:?} is not supported"));
+            return Err(format!("the name {name:?} is not supported").into());
         }
         if self.known.contains_key(name) {
-            return Err(format!("`{name}` is declared twice"));
+            return Err(format!("`{name}` is declared twice").into());
         }
         parts.into_iter().try_fold(NameId::ANONYMOUS, |prefix, part| self.part(prefix, part))
     }
@@ -274,7 +278,7 @@ impl Reader<'_> {
                     let known = self.known.get(name);
                     let known = known.ok_or_else(|| format!("`{name}` is not declared yet"))?;
                     head = Some((known.clone(), 0));
-                    Expr::Const(known.name, self.builder.levels(&[]).map_err(text)?)
+                    Expr::Const(known.name, self.builder.levels(&[])?)
                 }
                 "a" | "A" => {
                     let (argument, function) = (pop()?, pop()?);
@@ -323,14 +327,14 @@ impl Reader<'_> {
                             check_kinds(kinds, known, known.params)?;
                             Node::Constructor { constructor: constructor.expr, patterns }
                         }
-                        _ => return Err(format!("unknown word {word:?}")),
+                        _ => return Err(format!("unknown word {word:?}").into()),
                     };
-                    let expr = self.builder.ext(node.node()).map_err(text)?;
+                    let expr = self.builder.ext(node.node())?;
                     stack.push(Item { expr, head: None });
                     continue;
                 }
             };
-            let expr = self.builder.expr(expr).map_err(text)?;
+            let expr = self.builder.expr(expr)?;
             stack.push(Item { expr, head });
         }
         Ok(stack.into_iter().map(|item| item.expr).collect())
@@ -345,11 +349,7 @@ impl Reader<'_> {
 
     fn ty(&mut self, words: &str) -> Result<Type> {
         let expr = self.term(words)?;
-        let (mut rest, mut hidden) = (expr, Vec::new());
-        while let Expr::Pi { info, body, .. } = self.builder.get(rest) {
-            hidden.push(info != BinderInfo::Default);
-            rest = body;
-        }
+        let hidden = self.visibility.arguments(expr, |id| self.builder.get(id))?;
         Ok(Type { expr, hidden: hidden.into() })
     }
 
@@ -363,11 +363,9 @@ impl Reader<'_> {
         };
         let indices = count(ty.hidden.len())?;
         let mut ctors = Vec::new();
-        let mut is_rec = false;
         for (index, ctor) in (0..).zip(&data.constructors) {
             let ty = self.ty(&ctor.ty)?;
             let id = self.new_name(&ctor.name)?;
-            is_rec |= self.takes(ty.expr, name);
             self.know(&ctor.name, id, &ty, data.params as usize);
             ctors.push(Constructor {
                 head: Head { name: id, level_params: Box::default(), ty: ty.expr },
@@ -383,7 +381,7 @@ impl Reader<'_> {
             num_params: data.params,
             num_indices: indices,
             num_nested: 0,
-            is_rec,
+            is_rec: self.scan.is_recursive(&self.builder, name, ctors.iter().map(|c| c.head.ty))?,
             is_reflexive: false,
             is_unsafe: false,
             all: Box::default(),
@@ -396,32 +394,25 @@ impl Reader<'_> {
         })))
     }
 
-    /// Whether a constructor of this type takes values of the type with this name. For
-    /// arguments of other forms the audit refuses the type.
-    fn takes(&self, ty: ExprId, name: NameId) -> bool {
-        let mut rest = ty;
-        while let Expr::Pi { ty, body, .. } = self.builder.get(rest) {
-            if matches!(self.builder.get(ty), Expr::Const(other, _) if other == name) {
-                return true;
-            }
-            rest = body;
-        }
-        false
-    }
-
     fn function(&mut self, function: &FunctionLine) -> Result<Decl> {
         let ty = self.ty(&function.ty)?;
         let name = self.new_name(&function.name)?;
         self.know(&function.name, name, &ty, 0);
         let known = self.known[&function.name].clone();
-        let clauses = (function.clauses.iter())
-            .map(|clause| self.clause(clause, &known))
-            .collect::<Result<_>>()?;
+        let mut clauses = Vec::new();
+        for clause in &function.clauses {
+            let (expression, body) = self.clause(clause, &known)?;
+            if function.clauses.len() == 1 && clause.variables.is_empty() && clause.kinds.is_empty()
+            {
+                self.visibility.aliases.insert(name, body);
+            }
+            clauses.push(expression);
+        }
         Ok(Function { head: Head { name, level_params: Box::default(), ty: ty.expr }, clauses }
             .decl())
     }
 
-    fn clause(&mut self, clause: &ClauseLine, function: &Known) -> Result<ExprId> {
+    fn clause(&mut self, clause: &ClauseLine, function: &Known) -> Result<(ExprId, ExprId)> {
         let patterns = self.words(&clause.patterns)?;
         if patterns.len() != clause.kinds.len() {
             return Err("a clause has other patterns than it says".into());
@@ -429,18 +420,18 @@ impl Reader<'_> {
         check_kinds(&clause.kinds, function, 0)?;
         let body = self.term(&clause.result)?;
         let node = Node::Clause { patterns, body }.node();
-        let mut clause_expr = self.builder.ext(node).map_err(text)?;
+        let mut clause_expr = self.builder.ext(node)?;
         for variable in clause.variables.iter().rev() {
             let ty = self.term(&variable.ty)?;
             let name = self.variable(&variable.name)?;
             let lam = Expr::Lam { name, info: binder(variable.hidden), ty, body: clause_expr };
-            clause_expr = self.builder.expr(lam).map_err(text)?;
+            clause_expr = self.builder.expr(lam)?;
         }
-        Ok(clause_expr)
+        Ok((clause_expr, body))
     }
 
     fn declare(&mut self, decl: Decl) -> Result<()> {
-        self.builder.add_decl(decl).map_err(text)?;
+        self.builder.add_decl(decl)?;
         self.declarations += 1;
         Ok(())
     }

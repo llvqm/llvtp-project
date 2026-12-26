@@ -1,40 +1,45 @@
 # LLVTP
 
-LLVTP (Low-Level Virtual Theorem Prover) is a common layer below theorem
-provers, in the way LLVM is a common layer below compilers. Its first goal is a
-**stable ABI for proofs**: a module exported today should stay readable,
-identifiable and checkable when the prover that wrote it has moved on.
+LLVTP (Low-Level Virtual Theorem Prover) stores proofs in canonical,
+content-addressed modules. A module exported today should stay readable,
+identifiable and checkable after the prover that wrote it has moved on.
 
-It stores Lean 4 exports in canonical, content-addressed modules and checks them with
-its own type checker, with existing Lean kernels, or with all of them. The
-[checker](docs/lean4-checker.md) is written in Rust and needs no Lean installation. It
-checks Lean's `Init`, `Std` and `Lean` libraries together in 10 seconds on a 10-core
-Mac, and all of [Mathlib](docs/lean4-profile.md#size) in 3 minutes. Models of some of
-its parts are [proved to be right](docs/verification.md).
+| Theory | Reference releases | How proofs are checked |
+|---|---|---|
+| [`lean4`](docs/lean4-profile.md), revisions 1 and 3 | Lean 4.35.0, 4.36.0 and 4.37.0 | `leanchecker`, LLVTP's own checker, `nanoda` or all three |
+| [`rocq`](docs/rocq-profile.md), revision 1 | Rocq 9.3.1 | Compile regenerated source, run `rocqchk`, export and compare |
+| [`agda`](docs/agda-profile.md), revision 1 | Agda 2.9.0 | Check regenerated source with `--safe --without-K --double-check`, export and compare |
 
-The container format, the theory revisions and the C interface are frozen as
-**ABI 1.0**. It is tested with Lean 4.35.0, 4.36.0 and 4.37.0 on Linux (x86-64) and
-macOS (arm64).
+Rocq and Agda cover equality, induction, structural recursion and uniform
+data parameters in `Set`, including lists and options. Each profile has a
+[defined scope](docs/theory-abi.md#revisions) and its own
+[trust assumptions](docs/trust-boundary.md). A library belongs to one
+theory and revision. LLVTP does no translation between provers.
 
-```
-Lean 4 export ──> llvtp4lean ──> LLVTP IR ──> .llvtp container
-                                    │
-                                  audit      axioms and built-in constants
-                                    │
-                        ┌───────────┼───────────┐
-                   leanchecker    llvtp      nanoda
-```
+The **container and IR remain at 1.0**. The **C ABI is 1.1** and runs clients
+built with 1.0. To move files from the experimental profiles in v0.1.2,
+follow the [migration guide](docs/migration-0.2.md).
+
+The [built-in Lean checker](docs/lean4-checker.md) is written in Rust and
+needs no Lean installation. It checks Lean's `Init`, `Std` and `Lean`
+libraries together in 10 seconds on a 10-core Mac, and all of
+[Mathlib](docs/lean4-profile.md#size) in 3 minutes. Some parts have
+[verified models](docs/verification.md).
 
 ## Use
 
-Rust 1.100 or later is needed to build. An
+Build with Rust 1.100 or later.
+
+```bash
+cargo build --locked --release
+```
+
+### Lean 4
+
+Lean is the default. An
 [elan](https://github.com/leanprover/elan) toolchain of Lean 4.35.0, 4.36.0 or
 4.37.0 is needed to export proofs from Lean, and for the checkers `leanchecker` and
 `nanoda`, which come with it.
-
-```bash
-cargo build --release
-```
 
 ```bash
 scripts/lean_export.sh 4.37.0 funext.ndjson Init funext
@@ -58,8 +63,28 @@ A library can be spread over several files. See
 type a term has, whether a proof proves a statement, and whether two terms are equal by
 definition.
 
-`llvtp help` lists all commands. Programs can use the C interface in
-[llvtp.h](crates/llvtp-capi/include/llvtp.h).
+### Rocq and Agda
+
+Follow the setup instructions for [Rocq](docs/rocq-profile.md#setup) and
+[Agda](docs/agda-profile.md#setup). The following commands check associativity
+of list append from the recorded exports. A fresh export is only needed when
+the source changes.
+
+```bash
+scripts/rocq_exporter.sh
+export LLVTP_ROCQ_EXPORTER=target/rocq-exporter
+target/release/llvtp check --theory rocq tests/fixtures/rocq/lists.ndjson \
+    --toolchain "${ROCQ_PREFIX:-$HOME/.opam/llvtp-rocq-9.3.1}" --require Lists.append_assoc
+target/release/llvtp check --theory agda tests/fixtures/agda/lists.ndjson \
+    --toolchain "${AGDA_PREFIX:-$HOME/.local/share/llvtp/agda-2.9.0}" --require Lists.append-assoc
+```
+
+`import` converts NDJSON to a container. For these two theories, `export`
+writes source. `check` calls the selected prover on source regenerated from
+the stored proof. Only Lean supports `term`, `--base` and `--module-terms`.
+
+`llvtp help` lists all commands. Programs can use the [C interface](docs/kernel-abi.md)
+declared in [llvtp.h](crates/llvtp-capi/include/llvtp.h).
 
 ## Why checking an export is not enough
 
@@ -72,32 +97,28 @@ and proves both `1 + 1 = 2` and `1 + 1 = 1`, and every checker accepts it. LLVTP
 
 ## Documentation
 
-- [Architecture](docs/architecture.md): the three ABIs and the crates
-- [Proof ABI](docs/proof-abi.md): IR, digests and the container format
-- [Theory ABI](docs/theory-abi.md): revisions, pins, axioms, certificates, revocation
-- [Kernel ABI](docs/kernel-abi.md): the C interface
-- [Lean 4 profile](docs/lean4-profile.md): how Lean exports are read and checked
-- [Draft profile for Rocq](docs/rocq-profile.md) and [for Agda](docs/agda-profile.md):
-  experiments with proofs about equality and by induction
-- [LLVTP's own checker](docs/lean4-checker.md): how it follows Lean, and questions about terms
-- [Kernel audit](docs/lean4-audit.md): how the kernels of Lean 4.35.0 to 4.37.1 differ
-- [Formal verification](docs/verification.md): what is proved about the checker, and what is not
-- [Wrong proofs](docs/wrong-proofs.md): what the three checkers say about proofs that are wrong
-- [Trust boundary](docs/trust-boundary.md): what an accepted module rests on
-- [Roadmap](docs/roadmap.md)
+- [Architecture](docs/architecture.md), [Proof ABI](docs/proof-abi.md),
+  [Theory ABI](docs/theory-abi.md) and [Kernel ABI](docs/kernel-abi.md)
+- Profiles for [Lean 4](docs/lean4-profile.md), [Rocq](docs/rocq-profile.md)
+  and [Agda](docs/agda-profile.md)
+- [Moving from the v0.1.2 profiles](docs/migration-0.2.md)
+- [LLVTP's Lean checker](docs/lean4-checker.md), [kernel audit](docs/lean4-audit.md),
+  [formal verification](docs/verification.md) and [wrong proofs](docs/wrong-proofs.md)
+- [Trust boundary](docs/trust-boundary.md) and [roadmap](docs/roadmap.md)
 
 ## Tests
 
 ```bash
-LLVTP_REQUIRE_TOOLCHAINS=1 cargo test --workspace
+LLVTP_REQUIRE_TOOLCHAINS=1 LLVTP_REQUIRE_ROCQ=1 LLVTP_REQUIRE_AGDA=1 \
+    cargo test --locked --workspace -- --show-output
+scripts/results.sh
 ```
 
-Without the variable, tests that need a missing Lean toolchain are skipped with
-a message.
-
-[CI](.github/workflows/ci.yml) runs them with all three toolchains on Linux (x86-64) and
-macOS (arm64) for every pull request to `main`. It also checks that both systems make the
-same exports, modules and certificates, byte for byte.
+Without the corresponding variable, tests that need a missing prover
+print a message and skip that part. [CI](.github/workflows/ci.yml)
+requires all five installations on Linux x86-64 and macOS arm64. It
+compares exports, regenerated source, containers, digests and certificates
+byte for byte and exercises clients of both C ABI versions.
 
 ## License
 
