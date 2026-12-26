@@ -221,6 +221,30 @@ fn what_does_not_fit_is_not_written() {
     }
 }
 
+#[test]
+fn universe_copies_must_fit_before_reading_the_constructors() {
+    use llvtp_ir::IrError;
+    use llvtp4rocq::ImportErrorKind;
+
+    let (prefix, _) = NATURAL.split_once(r#"{"inductive":"#).unwrap();
+    let universes = ["1"; 128].join(",");
+    // A bad constructor name makes it observable if we start building the list first.
+    let constructors = [r#"{"name":99,"type":1,"fields":0}"#; 32].join(",");
+    let input = format!(
+        r#"{prefix}{{"inductive":{{"name":2,"universes":[{universes}],"type":0,"params":0,"indices":0,"constructors":[{constructors}]}}}}
+"#
+    );
+    let read = |memory| {
+        let limits = Limits { memory, ..Limits::default() };
+        import(&Manifest::rocq(), &limits, input.as_bytes()).unwrap_err().kind
+    };
+    assert!(matches!(
+        read(16384),
+        ImportErrorKind::Ir(IrError::Limit { what: "memory", limit: 16384 })
+    ));
+    assert!(matches!(read(32768), ImportErrorKind::Format(message) if message.contains("name 99")));
+}
+
 /// Small files must not cause much work.
 #[test]
 fn work_is_limited() {
