@@ -62,6 +62,16 @@ fn set_bytes(set: &[LinkedId]) -> u64 {
     size_of_val(set) as u64 + 32
 }
 
+/// Keep one copy of each allocation and return the first largest set in
+/// dependency order. Which allocation we reuse affects the work of later
+/// declarations, so break ties before sorting by address.
+fn dedup_sets<'a>(sets: &mut Vec<&'a AxiomSet>) -> Option<&'a AxiomSet> {
+    let largest = sets.iter().copied().rev().max_by_key(|set| set.len());
+    sets.sort_unstable_by_key(|set| Arc::as_ptr(set).addr());
+    sets.dedup_by(|one, other| Arc::ptr_eq(one, other));
+    largest
+}
+
 impl Library {
     pub fn new() -> Self {
         Self::default()
@@ -246,10 +256,7 @@ impl Library {
                     sets.push(other);
                 }
             }
-            // Most dependencies share their sets.
-            sets.sort_unstable_by_key(|set| Arc::as_ptr(set).addr());
-            sets.dedup_by(|one, other| Arc::ptr_eq(one, other));
-            let largest = sets.iter().copied().max_by_key(|set| set.len()).unwrap_or(&empty);
+            let largest = dedup_sets(&mut sets).unwrap_or(&empty);
             let is_axiom = matches!(module.decl(id), Decl::Axiom { .. });
             let mut union = Vec::new();
             if sets.len() > 1 || is_axiom {
@@ -308,5 +315,22 @@ impl LinkedId {
     /// The number of a declaration of the module whose first one is `self`.
     pub fn offset(self, id: DeclId) -> Self {
         Self(self.0 + id.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_largest_set_wins_in_either_allocation_order() {
+        let a: AxiomSet = Arc::new([LinkedId(0)]);
+        let x: AxiomSet = Arc::new([LinkedId(0), LinkedId(1)]);
+        let y: AxiomSet = Arc::new([LinkedId(0), LinkedId(1)]);
+        for (first, second) in [(&x, &y), (&y, &x)] {
+            let mut sets = vec![&a, first, first, second];
+            assert!(Arc::ptr_eq(dedup_sets(&mut sets).unwrap(), first));
+            assert_eq!(sets.len(), 3);
+        }
     }
 }

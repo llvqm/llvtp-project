@@ -979,6 +979,54 @@ fn sets_of_axioms_count_as_memory() {
     assert_eq!(error, IrError::Limit { what: "memory", limit: 4 << 20 });
 }
 
+#[test]
+fn joining_axiom_sets_alone_can_use_up_the_work_budget() {
+    let module = growing_sets(2000);
+    let limits = Limits { extra_work: 0, ..Limits::default() };
+    let digests = ModuleDigests::compute(&module, &limits).unwrap();
+    // The work before the first union fits.
+    crate::limits::work_within(digests.work, module.entries(), &limits).unwrap();
+    let mut library = Library::new();
+    let error = library.link(&module, &digests, &limits).unwrap_err();
+    assert!(matches!(error, IrError::Limit { what: "work", .. }), "{error}");
+    assert!(library.is_empty());
+    library.link(&module, &digests, &Limits::default()).unwrap();
+}
+
+#[test]
+fn sharing_equal_axiom_sets_keeps_later_work_predictable() {
+    let mut b = builder();
+    let prop = prop(&mut b);
+    axiom(&mut b, "A", prop).unwrap();
+    axiom(&mut b, "B", prop).unwrap();
+    let (left, right) = (constant(&mut b, "A"), constant(&mut b, "B"));
+    let mut define = |path: &str, ty, body| {
+        let head = head(&mut b, path, prop);
+        let all = Box::new([head.name]);
+        let name = NameId::ANONYMOUS;
+        let info = BinderInfo::Default;
+        let value = b.expr(Expr::Pi { name, info, ty, body }).unwrap();
+        let decl =
+            Decl::Definition { head, value, hints: Hints::Regular(1), safety: Safety::Safe, all };
+        (b.add_decl(decl).unwrap(), constant(&mut b, path))
+    };
+    let (x_id, x) = define("X", left, right);
+    let (y_id, y) = define("Y", right, left);
+    let (z_id, z) = define("Z", x, y);
+    // The work fits only if the last declaration sees X and Z as one set.
+    let (last, _) = define(&"T".repeat(1400), z, x);
+    let limits = Limits { extra_work: 161, ..Limits::default() };
+    let module = b.finish(Meta::default());
+    let digests = ModuleDigests::compute(&module, &limits).unwrap();
+    let mut library = Library::new();
+    let first = library.link(&module, &digests, &limits).unwrap();
+    let set = |id| library.axioms(first.offset(id));
+    assert_eq!(set(x_id), set(y_id));
+    assert!(!std::ptr::eq(set(x_id), set(y_id)));
+    assert!(std::ptr::eq(set(x_id), set(z_id)));
+    assert!(std::ptr::eq(set(x_id), set(last)));
+}
+
 /// Otherwise an environment could not be used after a large file was refused.
 #[test]
 fn rollback_gives_memory_back() {
