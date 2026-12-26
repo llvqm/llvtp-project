@@ -1,10 +1,10 @@
 # Trust boundary
 
-When LLVTP reports modules as accepted, the claim is: *every declaration that is
-not an axiom is correct under the theory of the checkers' revisions, given the
-axioms listed as used.*
+An accepted check means that the declarations passed the audit and the
+chosen checkers under their stated revisions and assumptions. The claim
+depends on the [theory profile](theory-abi.md#revisions).
 
-## What the claim rests on
+## What the Lean claim rests on
 
 - **At least one checker is right.** With `--cross-check`, a wrong acceptance needs
   the same mistake in Lean's kernel, in nanoda and in
@@ -30,7 +30,7 @@ axioms listed as used.*
 - SHA-256, the Rust compiler and its standard library, `sha2`, `serde`,
   `serde_json`, the operating system and the hardware.
 
-## What it does not rest on
+## What the Lean claim does not rest on
 
 - **How declarations are divided into modules.** Every module states the digests of
   what it imports, and linking compares them. The audit and the checkers see the
@@ -38,7 +38,7 @@ axioms listed as used.*
 - **The producer of the module.** Exports and containers may come from anyone.
 - **The importer.** If it misreads an export, a different module is stored and
   that one is checked. Compare the statements you care about. This is different for the
-  [drafts](#drafts-for-rocq-and-agda).
+  [Rocq and Agda profiles](#rocq-and-agda).
 - **Metadata**, beyond selecting the revision.
 
 ## What it does not say
@@ -56,22 +56,30 @@ axioms listed as used.*
   LLVTP's own checker runs inside the calling process and has no `unsafe` code. If LLVTP is
   killed, programs that it started go on until they are done.
 
-## Drafts for Rocq and Agda
+## Rocq and Agda
 
-For [Rocq](rocq-profile.md#what-to-trust) and [Agda](agda-profile.md#what-to-trust) the claim
-is weaker:
+For [Rocq](rocq-profile.md#what-to-trust) and
+[Agda](agda-profile.md#what-to-trust), acceptance covers the fragment defined by
+the selected profile. Both forbid axiom declarations. Neither has an
+independent LLVTP type checker.
 
-- The answer comes from the prover itself. There is no checker that was written apart from it.
+- Rocq recompiles the regenerated library, then `rocqchk` checks the compiled
+  result. These programs share kernel code. Agda uses `--double-check` in
+  the same process. Neither `--cross-check` nor a certificate adds another
+  implementation.
+- Use trusted installations. The version probes, Rocq compiled-file identifier
+  and Agda release tag cannot authenticate binaries, data files or plugins.
 - The prover checks source that LLVTP writes. To see that it is about the stored proof, the
-  result is exported and imported again and compared. So the answer rests on the exporter
-  **and on the importer**: what both leave out is not noticed.
+  result is exported and imported again. The names and semantic closure
+  digests must match. The answer depends on the **exporter and importer**.
+  An omission shared by both passes may go unnoticed.
 - Rocq and Agda were made for source from the user. Here they read source that follows from the
   file, without a sandbox and without a limit for memory. Only plain names, and terms that
   LLVTP knows, are written into it.
 
 ## Single terms
 
-An answer to a [question about terms](lean4-checker.md#questions-about-single-terms)
+Only Lean supports single terms. An answer to a [question about terms](lean4-checker.md#questions-about-single-terms)
 rests on the check of the modules, with everything above, and on LLVTP's own checker
 alone. No second checker confirms it. If that matters, make the proof a declaration of
 a module and check that.

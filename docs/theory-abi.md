@@ -6,21 +6,35 @@ A proof is valid *under certain rules*. The Theory ABI gives those rules a name.
 
 A theory is identified by a name and a revision number, such as `lean4` 3. A
 revision stands for the set of declarations that a release of the reference
-implementation accepts, apart from resource limits. The release is given by version
-and commit.
+implementation accepts within the documented fragment, apart from resource
+limits. Each manifest identifies which releases implement a revision.
+
+| Theory | Revision | Producer version | Build identifier in metadata | Checker |
+|---|---|---|---|---|
+| [`lean4`](lean4-profile.md) | 1 | 4.35.0, 4.36.0 | full Lean commit | `leanchecker`, `llvtp`, `nanoda` with gaps |
+| `lean4` | 3 | 4.37.0 | full Lean commit | `leanchecker`, `llvtp` |
+| [`rocq`](rocq-profile.md) | 1 | 9.3.1 | `vo-90301` | `rocq` 9.3.1 |
+| [`agda`](agda-profile.md) | 1 | 2.9.0 | `v2.9.0` | `agda` 2.9.0 |
+
+Rocq and Agda each have one checker. `--cross-check` invokes all checkers
+of the chosen theory, so it adds no independent verification for either one.
+An unknown checker version cannot issue a usable certificate.
 
 Releases share a revision only if an [audit](lean4-audit.md) of the changes between
 them found nothing that affects this set. The two revisions of Lean's theory aim at
 the same ideal rules, but each accepts proofs that the other does not. A higher
 number is not a better or a stronger theory.
 
-A module's revision follows from its producer, and a private build with a release's
-version number is not taken for that release. Modules of different releases can be
-linked if the revision is the same.
+A module's revision follows from its declared producer. Lean records a commit.
+Rocq reports its compiled-file version and Agda's exporter uses the release
+tag. These last two identifiers do not distinguish private builds. Metadata
+does not authenticate the installed binaries or the file's origin.
+Modules may link only within the same theory and revision.
 
 ### Stability
 
-Since ABI 1.0:
+These rules apply to the Lean revisions introduced with ABI 1.0 and to
+`rocq` 1 and `agda` 1 introduced with ABI 1.1.
 
 - A release keeps its revision, and a number keeps its meaning. Module digests and
   certificates contain it.
@@ -32,12 +46,22 @@ Since ABI 1.0:
   are revoked for the old one. Modules have to be imported again. Their
   declarations keep their digests, only the module digest changes.
 
+For Rocq and Agda, revision 1 fixes the meaning of the extension tags,
+the supported data declarations, the pins and the checkers in the
+[profile manifests](../crates/llvtp-theory/theories). Reader compatibility
+is tested against [reference files](../tests/abi/1.1). A change to the
+meaning of an existing extension requires a new revision. Incompatible
+changes to an export format require a new format version. The original
+v0.1.2 experiments have [separate migration instructions](migration-0.2.md).
+
 ## Manifest
 
 A theory is described by a manifest in a subset of TOML: comments, `[[table]]`
 headers, and one-line `key = value` pairs with strings, integers and arrays.
-Unknown keys and tables are errors. [lean4.toml](../crates/llvtp-theory/theories/lean4.toml)
-is built into the library.
+Unknown keys and tables are errors. The library embeds
+[lean4.toml](../crates/llvtp-theory/theories/lean4.toml),
+[rocq.toml](../crates/llvtp-theory/theories/rocq.toml) and
+[agda.toml](../crates/llvtp-theory/theories/agda.toml).
 
 | Table | Meaning |
 |---|---|
@@ -71,7 +95,13 @@ or if the library as a whole is empty or lacks a required constant.
 A pin is the [semantic closure digest](proof-abi.md#digests) a constant must have
 in a revision. There are two kinds.
 
-**Primitives** are constants that checkers recognise by name: the arithmetic
+Rocq pins `Corelib.Init.Logic.eq` and `Corelib.Init.Logic.eq_refl`. Agda pins
+`Agda.Builtin.Equality._≡_` and `Agda.Builtin.Equality._≡_.refl`. Each pair
+belongs to one inductive block and shares its semantic closure digest.
+Both profiles exclude axiom declarations. Adding `--axiom` cannot change
+the node kinds a profile admits.
+
+Lean's **primitives** include the arithmetic
 functions on `Nat`, the types behind literals, `Eq`, the quotient constants and
 `eagerReduce`. Checkers compute `Nat.add 2 3` with machine arithmetic whatever
 `Nat.add` is defined as, so a module that redefines it can prove a contradiction.
@@ -86,7 +116,7 @@ fails: the [attacks](wrong-proofs.md) try it.
 **Axioms** are the standard axioms. Without the pin, any statement could be
 smuggled in under the name `propext`.
 
-Pins are computed from installed toolchains by `scripts/gen_pins.sh`, so they are
+Lean's pins are computed from installed toolchains by `scripts/gen_pins.sh`, so they are
 as trustworthy as the toolchains it was run with. Of the 37 pinned constants, 31
 are the same in both revisions; `String`, `String.ofList`, `Nat.gcd`, `Nat.land`,
 `Nat.lor` and `Nat.xor` changed in Lean 4.37.0.
@@ -150,7 +180,7 @@ if the only checker is one with a harmful gap, they may be wrong.
 
 ## Certificates
 
-An accepted module gets a certificate:
+An accepted check can produce a version 1 certificate.
 
 ```
 llvtp-certificate 1
@@ -173,8 +203,10 @@ the checkers has to implement the revision without known gaps. If a gap becomes 
 later, a certificate that names no other checker does not count any more. As for a check,
 `--allow-other-revision` permits it, and then the gaps are shown.
 
-**A certificate is a record, not evidence.** It is not signed, and anyone can
-write one. Use it to avoid repeating your own checks.
+**Certificates are unsigned.** Anyone can write one. Validate only certificates
+from a trusted source. [C ABI 1.1](kernel-abi.md#selecting-a-theory) performs
+strict validation with `llvtp_certificate_validate_v1`. The same format
+applies to all three theories.
 
 ## Revocation
 

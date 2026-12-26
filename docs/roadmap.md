@@ -87,8 +87,8 @@ The ABIs and digests are those of 0.1.0, and so is the format of certificates. A
 takes more than 1 MiB is [refused now](lean4-checker.md#limits). No library that was tested
 has one with more than a few hundred characters.
 
-New are the drafts for [Rocq](rocq-profile.md) and [Agda](agda-profile.md). They have to be
-asked for with `--theory`, only the program has them, and nothing about them is stable.
+Version 0.1.2 introduced the CLI-only `rocq-draft` and `agda-draft`
+experiments. See the [migration guide](migration-0.2.md) for these files.
 
 Known and not changed:
 
@@ -98,12 +98,29 @@ Known and not changed:
 - If LLVTP is killed, the programs that it started go on until they are done.
 - A file that is made for it can slow down the import for Rocq and the audit for Agda.
 
+## 0.2.0
+
+- [Rocq](rocq-profile.md) uses 9.3.1. Rebuild the plugin and compiled
+  libraries. Nested single-function fixpoints are supported.
+- [Agda](agda-profile.md) uses 2.9.0. Hidden arguments can be recovered
+  through simple type aliases, and names such as `with-default` work.
+- Both accept uniform type parameters in `Set`. Tests cover multiplication,
+  options, lists and a proof of associativity of append. The constructor
+  scan shares work and the Agda audit borrows pattern lists.
+- The stable profiles are `rocq` revision 1 and `agda` revision 1. Their
+  NDJSON formats start at 1.0. Containers, IR and certificates keep their
+  existing formats. Lean revisions and earlier C clients remain supported.
+- [C ABI 1.1](kernel-abi.md) adds theory selection, checker capabilities
+  per theory, import of Rocq and Agda exports, regenerated source output
+  and certificate validation. Single-term questions remain specific to Lean.
+- CI requires the five installations on Linux x86-64 and macOS arm64.
+  The new [compatibility files](../tests/abi/1.1) cover both profiles.
+
 ## Later
 
 | Version | Goal |
 |---|---|
-| next | More of Rocq and Agda. The drafts cover equality, plain data and simple recursion |
-| then | QDTS, with a logical framework as a profile |
+| next | QDTS, with a logical framework as a profile |
 | 1.0 | Long-term compatibility |
 
 The [formal verification](verification.md) covers universe levels, substitution and big
@@ -122,10 +139,10 @@ numbers so far. The rest of the checker is a research project of its own.
   depending on that tool?
 - nanoda does not follow the rules of Lean 4.37.0. Only Lean's own kernel and LLVTP's
   checker, which was written after it, implement revision 3.
-- The IR follows Lean. Extension nodes were [enough](rocq-profile.md#what-came-out) for
-  Rocq's `match`, `fix` and universe constraints and for [Agda's](agda-profile.md#what-came-out)
-  clauses and levels, if not always natural. Are they for inductive types with parameters and
-  for universe polymorphism?
+- The IR represents [Rocq's](rocq-profile.md#what-is-stored) `match`, `fix`
+  and universe constraints, [Agda's](agda-profile.md#what-is-stored) clauses
+  and levels, and uniform data parameters. Can it represent general
+  indexed families and universe polymorphism faithfully?
 - Agda has no independent checker. Is there one that could be used for the part that is
   covered?
 - Universe parameters are compared by name in semantic digests. Renaming one
