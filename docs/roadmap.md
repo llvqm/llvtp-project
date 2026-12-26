@@ -116,6 +116,21 @@ Known and not changed:
 - CI requires the five installations on Linux x86-64 and macOS arm64.
   The new [compatibility files](../tests/abi/1.1) cover both profiles.
 
+## 0.2.1
+
+- `.llp` is a short form of [`.llvtp`](proof-abi.md#libraries) for all three theories.
+  Renaming a container preserves its digests and certificates.
+- [Migration checks](migration-0.2.md) with `diff --theory` now reject a different
+  theory or an unsupported revision on either side.
+- External checkers have a time limit even if a wrapper leaves a pipe open.
+  On Unix the time limit applies to the whole process group.
+- The native Lean checker counts work on shared inductive types and function
+  fields against the time and term limits.
+- Rocq import counts all constructor universe lists before allocating them.
+  Rocq and Agda use the environment's limits to compare regenerated exports.
+
+The ABIs, digests and certificate format are unchanged from 0.2.0.
+
 ## Later
 
 | Version | Goal |
