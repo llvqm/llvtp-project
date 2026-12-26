@@ -778,7 +778,7 @@ fn own_checker_needs_no_toolchain() {
         let checker = manifest.checker("llvtp", env!("CARGO_PKG_VERSION"), revision);
         assert!(checker.unwrap().gaps.is_empty());
         let source = source(&format!("core-{version}"));
-        let certificates =
+        let [whole, split] =
             [environment_with(Manifest::lean4(), &source), divided(&source)].map(|environment| {
                 let report = check(&environment);
                 assert_eq!(report.outcome, Outcome::Accepted, "{:?}", report.diagnostics);
@@ -786,9 +786,13 @@ fn own_checker_needs_no_toolchain() {
                 assert_eq!(environment.validate(&certificate).unwrap(), Ok(()));
                 certificate.to_string()
             });
-        assert_eq!(certificates[0], certificates[1]);
+        // Keep both certificate bodies out of the test log on failure.
+        assert!(whole == split, "splitting the Lean {version} library changed its certificate");
         let line = format!("\nchecker llvtp {} {revision}\n", env!("CARGO_PKG_VERSION"));
-        assert!(certificates[0].contains(&line), "{}", certificates[0]);
+        assert!(
+            whole.contains(&line),
+            "Lean {version} certificate lacks the expected checker entry for revision {revision}"
+        );
     }
     assert_eq!(check(&environment("rules-4.37.0")).outcome, Outcome::Accepted);
 
